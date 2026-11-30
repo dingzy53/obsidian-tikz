@@ -5,25 +5,43 @@
  *
  * It must hand back the same text Obsidian passes to the code block
  * processor, because both are hashed (after `tidyTikzSource`) into the shared
- * key. Obsidian strips blockquote and callout markers and indentation before
- * calling the processor; `tidyTikzSource` trims every line, so stripping the
- * `>` markers here is enough to make the two agree.
+ * key. For a fence inside blockquotes or callouts, Obsidian removes only the
+ * `>` markers of those quotes from each line; anything after them is code,
+ * even when it starts with `>` (as the option `>=Stealth` does). So each line
+ * of a fence loses at most as many markers as the opening fence line had.
+ * `tidyTikzSource` trims every line, so the indentation left over does not
+ * matter.
  */
 
 import { tidyTikzSource } from "../compiler/wrapSource";
 
 const LANGUAGE = "tikz";
 
-/** Blockquote / callout markers at the start of a line, with any indentation. */
-const QUOTE_PREFIX = /^[ \t]*(?:>[ \t]?)*/;
+/** One blockquote / callout marker at the start of a line, with any indentation. */
+const QUOTE_MARKER = /^[ \t]*>[ \t]?/;
 
 const OPENING_FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 
 interface OpenFence {
 	char: "`" | "~";
 	length: number;
+	/** Quote markers in front of the opening fence: 0 outside any quote. */
+	depth: number;
 	isTikz: boolean;
 	lines: string[];
+}
+
+/** `line` without up to `max` leading quote markers, and how many it had. */
+function stripQuoteMarkers(line: string, max: number): { rest: string; depth: number } {
+	let rest = line;
+	let depth = 0;
+	while (depth < max) {
+		const marker = QUOTE_MARKER.exec(rest);
+		if (!marker) break;
+		rest = rest.slice(marker[0].length);
+		depth++;
+	}
+	return { rest, depth };
 }
 
 /**
@@ -42,9 +60,10 @@ export function extractTikzSources(markdown: string): string[] {
 	let open: OpenFence | null = null;
 
 	for (const rawLine of markdown.split(/\r?\n/)) {
-		const line = rawLine.replace(QUOTE_PREFIX, "");
-
 		if (open) {
+			// A line with fewer markers than the fence (a lazy line) is kept
+			// as it was in 1.3.0; see PLAN.md.
+			const line = stripQuoteMarkers(rawLine, open.depth).rest;
 			const trimmed = line.trim();
 			const closing =
 				trimmed.length >= open.length &&
@@ -58,6 +77,7 @@ export function extractTikzSources(markdown: string): string[] {
 			continue;
 		}
 
+		const { rest: line, depth } = stripQuoteMarkers(rawLine, Infinity);
 		const match = OPENING_FENCE.exec(line);
 		if (!match) continue;
 		const fence = match[1] ?? "";
@@ -65,7 +85,7 @@ export function extractTikzSources(markdown: string): string[] {
 		const char = fence[0] as "`" | "~";
 		// CommonMark: a backtick fence's info string cannot contain backticks.
 		if (char === "`" && info.includes("`")) continue;
-		open = { char, length: fence.length, isTikz: isTikzInfo(info), lines: [] };
+		open = { char, length: fence.length, depth, isTikz: isTikzInfo(info), lines: [] };
 	}
 
 	// An unclosed fence runs to the end of the document, as in CommonMark.

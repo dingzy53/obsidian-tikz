@@ -50,6 +50,50 @@ describe("extractTikzSources", () => {
 		expect(extractTikzSources(md)).toEqual([tidyTikzSource(BODY), "\\draw (3,3);"]);
 	});
 
+	it("keeps lines starting with > in a fence that is not in a quote", () => {
+		const md = [
+			"```tikz",
+			"\\begin{tikzpicture}[",
+			"  >=stealth,",
+			"  scale=1.2",
+			"]",
+			">=latex",
+			"\\end{tikzpicture}",
+			"```",
+		].join("\n");
+		expect(extractTikzSources(md)).toEqual([
+			"\\begin{tikzpicture}[\n>=stealth,\nscale=1.2\n]\n>=latex\n\\end{tikzpicture}",
+		]);
+	});
+
+	it("does not close a fence that is not in a quote on a > ``` line", () => {
+		const md = "```tikz\nA\n> ```\nB\n```\n\n```tikz\nC\n```";
+		expect(extractTikzSources(md)).toEqual(["A\n> ```\nB", "C"]);
+	});
+
+	it("strips only the quote markers of the fence's own depth", () => {
+		const md = [
+			"> [!note]",
+			"> ```tikz",
+			"> >=stealth,",
+			">>=latex,",
+			">   > keep",
+			"> ```",
+			"",
+			"> [!note]",
+			"> > [!tip] Nested",
+			"> > ```tikz",
+			"> > >=stealth,",
+			">> >=latex,",
+			">>> three markers, one is code",
+			"> > ```",
+		].join("\n");
+		expect(extractTikzSources(md)).toEqual([
+			">=stealth,\n>=latex,\n> keep",
+			">=stealth,\n>=latex,\n> three markers, one is code",
+		]);
+	});
+
 	it("handles list indentation and CRLF line endings", () => {
 		const md = "- item\r\n    ```tikz\r\n    \\draw (0,0);\r\n    ```\r\n";
 		expect(extractTikzSources(md)).toEqual(["\\draw (0,0);"]);
