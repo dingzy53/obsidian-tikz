@@ -1,22 +1,57 @@
-# PLAN: QA audit fixes (tikz)
+# PLAN: keep `>` lines when scanning notes for mobile (tikz)
 
-> Branch: `fix/qa-audit-fixes` (from `feat/e2e-testing`) · Date: 2026-11-24 · Status: Implemented and verified.
+> Branch: `fix/bulk-render-quote-prefix` (from `main`, 1.3.0) · Date: 2026-11-30 · Status: In progress.
 
-## Scope from `OBSIDIAN_PLUGINS_QA_REPORT.md`
+## Problem
 
-- **P3 / Compiler & mobile UX**:
-  - Add `\pgfplotsset{compat=1.18}` to `DEFAULT_PREAMBLE` and upgrade exact `LEGACY_DEFAULT_PREAMBLE` matches in `mergeSettings` (`src/compiler/wrapSource.ts`, `src/settingsModel.ts`, `test/wrapSource.test.ts`).
-  - Persist compact `sharedErrors` sibling metadata in `data.json` when mobile sharing is enabled so mobile displays desktop compile error cards instead of `"TikZ diagram not rendered yet"`, pruning stale/resolved entries on success, sync, and cleanup (`src/settingsModel.ts`, `src/render.ts`, `src/sharedSync.ts`, `src/main.ts`).
-- **Settings UI & documentation polish**:
-  - Replace the 2 narrow `Default preamble` rows with one full-width `render` row (`if (!this.isDesktop()) return;`) containing `"Restore default"` and the monospace textarea (`src/settings.ts`, `styles.css`).
-  - Omit `min`/`max` on numeric settings (`compileTimeoutSeconds`, `maxConcurrentCompiles`, `maxCacheEntries`) so custom period-ended `validate` messages are shown directly (`src/settings.ts`).
-  - Collapse the 2 platform info rows into a single `Environment` row using `Platform.isMacOS` (`src/settings.ts`).
-  - Shorten setting descriptions to one crisp sentence each and expand full details under `## Settings explained` in `README.md`.
-  - Normalize British spelling (`colour`/`centred`) to US English (`color`/`centered`) across UI text and `README.md`.
+"Render all for mobile" and the shared-folder sync lose every diagram that has a line starting with `>`, such as the option `>=stealth,`.
+
+- `extractTikzSources` (`src/shared/scan.ts`) runs `QUOTE_PREFIX = /^[ \t]*(?:>[ \t]?)*/` on every line, even inside a fence that is not in a quote. So `  >=stealth, scale=1.3,` becomes `=stealth, scale=1.3,`.
+- The scanner must return exactly the text Obsidian passes to the code block processor. Both are hashed into the shared key after `tidyTikzSource`. The renderer (`src/render.ts`) hashes Obsidian's real source; the scanner hashed the altered one.
+- Effects:
+  - `renderAllMissing` compiles the altered source and saves it under the wrong key.
+  - `doSync` → `planSync` marks the renderer's correctly named file as stale, and `deleteNames` trashes it.
+  - `onErrorsChanged.prune` drops mobile error cards for those keys.
+  - Mobile looks up the correct key and shows "not rendered yet".
+- Same cause: in a fence with no quote, a `> ```` line was taken as the closing fence.
+- Desktop rendering is not affected.
+
+## Evidence
+
+Read-only check on a real vault with 604 shared files:
+
+- 19 notes and 43 blocks are affected. Each has an indented `>=stealth…` line in a fence with no quote.
+- The shared folder holds all 43 altered names and none of the 43 correct ones.
+- The 13 fences inside callouts in that vault have no `>` content lines, so the callout case is covered by tests only.
+
+## Fix
+
+Strip only as many quote markers from a fence's lines as its opening fence line had:
+
+- no quote around the fence: strip nothing;
+- fence in a callout (`> `): strip one marker;
+- nested callout (`> > `): strip two.
+
+Unchanged:
+
+- `SHARED_KEY_VERSION` and `CACHE_VERSION`. The key derivation is not the bug, and bumping either renames every shared file.
+- `planSync`, `sharedSync.ts`, `render.ts`.
+
+No migration code. After updating, **Update shared diagrams now** (also run at startup) trashes the altered files, and **Render all for mobile** compiles the correct ones.
+
+## Known limitation
+
+A line inside a quoted fence with fewer `>` markers than the fence (a lazy line) still continues the fence. CommonMark ends the quote, and so the fence, there. This is the 1.3.0 behaviour, and encoding it would be a guess about Obsidian's parser. Follow-up.
 
 ## Order of Work
 
-1. `[x]` Add `\pgfplotsset{compat=1.18}` and `LEGACY_DEFAULT_PREAMBLE` migration (`src/compiler/wrapSource.ts`, `src/settingsModel.ts`, `test/wrapSource.test.ts`).
-2. `[x]` Persist `sharedErrors` in settings and surface desktop compile errors on mobile (`src/settingsModel.ts`, `src/render.ts`, `src/sharedSync.ts`, `src/main.ts`).
-3. `[x]` Redesign full-width preamble row, collapse `Environment` info row, omit number `min`/`max`, normalize US English, and add `## Settings explained` (`src/settings.ts`, `styles.css`, `README.md`).
-4. `[x]` Run `npm run build && npm run check:mobile && npm run lint && npm run lint:review && npm test`, mark plan verified, and push `fix/qa-audit-fixes`.
+1. `[ ]` `src/shared/scan.ts`: count the opening fence's quote depth and strip at most that many markers inside the fence. Rewrite the header comment.
+2. `[ ]` `test/scan.test.ts`:
+   - `>=stealth` lines in a fence with no quote, indented and at column 0;
+   - a `> ```` line inside a fence with no quote;
+   - `> >=stealth` and `>>=stealth` at depth 1, `> > >=stealth` at depth 2.
+3. `[ ]` e2e:
+   - add `test-vault/Quoted.md` with three blocks: one with no quote, one in a callout, one in a nested callout;
+   - update the "render all" counts;
+   - add a test that opens the note in Reading view and Live Preview, runs `syncNow()`, and expects nothing removed.
+4. `[ ]` Run `npm run build`, `lint`, `lint:review`, `test`, `check:mobile`, `test:e2e:fast`, `test:e2e:mobile`. Confirm the new tests fail on the old `scan.ts`. Rescan the real vault with the new scanner.
