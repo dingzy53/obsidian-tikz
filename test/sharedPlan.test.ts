@@ -18,18 +18,24 @@ describe("shared file names", () => {
 
 describe("planSync", () => {
 	it("lists missing keys and stale files", () => {
-		const plan = planSync([A, B], [`${B}.svg`, `${C}.svg`]);
+		const plan = planSync([A, B], [`${B}.svg`, `${C}.svg`], { complete: true });
 		expect(plan.missing).toEqual([A]);
 		expect(plan.stale).toEqual([`${C}.svg`]);
 	});
 
 	it("never marks files that are not ours as stale", () => {
-		const plan = planSync([], ["notes.txt", "my diagram.svg", `${A}.png`, `${A}.svg`]);
+		const plan = planSync([], ["notes.txt", "my diagram.svg", `${A}.png`, `${A}.svg`], { complete: true });
 		expect(plan.stale).toEqual([`${A}.svg`]);
 	});
 
 	it("de-duplicates wanted keys", () => {
-		expect(planSync([A, A], []).missing).toEqual([A]);
+		expect(planSync([A, A], [], { complete: true }).missing).toEqual([A]);
+	});
+
+	it("lists nothing as stale after an incomplete scan, but still what is missing", () => {
+		const plan = planSync([A, B], [`${B}.svg`, `${C}.svg`], { complete: false });
+		expect(plan.missing).toEqual([A]);
+		expect(plan.stale).toEqual([]);
 	});
 });
 

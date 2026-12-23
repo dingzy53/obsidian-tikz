@@ -3,7 +3,8 @@
  * to the set of `tikz` blocks in the vault's notes.
  *
  * - {@link SharedSync.syncNow}: scan notes, copy renders that are already in
- *   the local cache, and prune files no block uses any more.
+ *   the local cache, and prune files no block uses any more (only if every
+ *   note could be read).
  * - {@link SharedSync.renderAllMissing}: compile the blocks that have never
  *   been rendered on this machine, so a phone can show them too.
  *
@@ -31,6 +32,15 @@ export interface SyncReport {
 	removed: number;
 	/** Diagrams with no render anywhere yet. */
 	unrendered: number;
+	/** Notes that could not be read. Nothing is removed unless this is 0. */
+	unread: number;
+}
+
+export interface VaultScan {
+	/** Tidied source by shared key. */
+	blocks: Map<string, string>;
+	/** Notes that could not be read, so their blocks are not in `blocks`. */
+	unread: number;
 }
 
 export interface RenderAllReport {
@@ -44,6 +54,7 @@ export function describeSyncReport(report: SyncReport): string {
 	if (report.copied) parts.push(`${report.copied} added`);
 	if (report.removed) parts.push(`${report.removed} removed`);
 	if (report.unrendered) parts.push(`${report.unrendered} not rendered yet`);
+	if (report.unread) parts.push(`${report.unread} note(s) could not be read, nothing removed`);
 	return parts.join(", ");
 }
 
@@ -79,13 +90,15 @@ export class SharedSync {
 	 * Every distinct `tikz` block in the vault, by shared key. Only notes that
 	 * can contain a block are read, and through the vault's read cache.
 	 */
-	async scanVault(): Promise<Map<string, string>> {
+	async scanVault(): Promise<VaultScan> {
 		const blocks = new Map<string, string>();
+		let unread = 0;
 		for (const file of this.app.vault.getMarkdownFiles()) {
 			let text: string;
 			try {
 				text = await this.app.vault.cachedRead(file);
 			} catch {
+				unread++;
 				continue;
 			}
 			if (!mayContainTikz(text)) continue;
@@ -94,7 +107,7 @@ export class SharedSync {
 				blocks.set(await computeSharedKey(tidied), tidied);
 			}
 		}
-		return blocks;
+		return { blocks, unread };
 	}
 
 	/** One sync at a time: a second request while one runs gets its result. */
@@ -108,10 +121,12 @@ export class SharedSync {
 	}
 
 	private async doSync(): Promise<SyncReport> {
-		const blocks = await this.scanVault();
+		const { blocks, unread } = await this.scanVault();
+		const complete = unread === 0;
 		const plan = planSync(
 			blocks.keys(),
 			this.store.list().map((file) => file.name),
+			{ complete },
 		);
 
 		let copied = 0;
@@ -130,13 +145,13 @@ export class SharedSync {
 
 		const presentKeys = new Set(this.store.list().map((file) => file.basename));
 		for (const key of presentKeys) this.onErrorsChanged?.clear(key);
-		this.onErrorsChanged?.prune(new Set(blocks.keys()));
+		if (complete) this.onErrorsChanged?.prune(new Set(blocks.keys()));
 
 		// Pruning only runs while sharing is still on: turning it off mid-sync
 		// hands cleanup to the user's explicit choice in the dialog.
 		const removed = this.isActive() ? await this.store.deleteNames(plan.stale) : 0;
 
-		this.lastReport = { wanted: blocks.size, copied, removed, unrendered };
+		this.lastReport = { wanted: blocks.size, copied, removed, unrendered, unread };
 		return this.lastReport;
 	}
 
@@ -163,7 +178,7 @@ export class SharedSync {
 	private async doRenderAll(): Promise<RenderAllReport> {
 		const notice = new Notice("Looking for diagrams to render…", 0);
 		try {
-			const blocks = await this.scanVault();
+			const { blocks } = await this.scanVault();
 			const presentKeys = new Set(
 				this.store.list().map((file) => file.basename),
 			);

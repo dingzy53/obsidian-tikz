@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { compileTikz, type CompileOptions, type CompileResult } from "../src/compiler/engine";
 import { DEFAULT_PREAMBLE } from "../src/compiler/wrapSource";
 import { prepareSvgForDisplay } from "../src/svg";
@@ -55,6 +55,10 @@ function expectRendered(result: CompileResult): string {
 }
 
 describe.skipIf(!RUN)("M1 acceptance matrix (real TeX)", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
 	it("renders `opacity` — an upstream infinite-hang case", async () => {
 		const svg = expectRendered(
 			await compile(block(`\\begin{tikzpicture}
@@ -160,14 +164,26 @@ describe.skipIf(!RUN)("M1 acceptance matrix (real TeX)", () => {
 	 * pgf emits dvips PostScript specials, dvisvgm silently drops every drawn
 	 * shape, and the compile still reports success. This is the negative
 	 * control that proves the assertion above is meaningful.
+	 *
+	 * A dvisvgm with Ghostscript support converts the PostScript and hides the
+	 * problem. An option Ghostscript rejects keeps it from starting, so dvisvgm
+	 * behaves as if built without it. (`--no-specials=ps` has no effect in
+	 * dvisvgm 3.6, and plain `--no-specials` drops the right driver's too.)
 	 */
 	it("negative control: the dvips driver silently drops shapes, so the driver line matters", async () => {
-		const result = await compile(`\\documentclass{standalone}
-\\def\\pgfsysdriver{pgfsys-dvips.def}
+		vi.stubEnv("GS_OPTIONS", "-dINVALID=(");
+		const withPreamble = (line: string): Promise<CompileResult> =>
+			compile(`\\documentclass{standalone}
+${line}
 \\usepackage{tikz}
 \\begin{document}
 \\begin{tikzpicture}\\draw (0,0) circle (1);\\end{tikzpicture}
 \\end{document}`);
+
+		// The driver line the plugin adds draws the circle...
+		expect(pathCount(expectRendered(await withPreamble("")))).toBeGreaterThan(0);
+		// ...and overriding it with the dvips driver loses it.
+		const result = await withPreamble("\\def\\pgfsysdriver{pgfsys-dvips.def}");
 		const rendered = result.ok && pathCount(result.svg) > 0;
 		expect(rendered).toBe(false);
 	}, TEST_TIMEOUT);
@@ -417,14 +433,15 @@ describe.skipIf(!RUN)("engine matrix", () => {
 		expect(pathCount(svg)).toBeGreaterThan(0);
 	}, TEST_TIMEOUT);
 
-	it("LuaLaTeX supports system fonts via fontspec, which plain LaTeX cannot", async () => {
+	it("LuaLaTeX loads OpenType fonts via fontspec, which plain LaTeX cannot", async () => {
 		// `\usepackage` in a bare block is hoisted into the preamble, so this
-		// also exercises that path end to end.
+		// also exercises that path end to end. The font is loaded by file name
+		// and is part of TeX Live, MacTeX and MiKTeX, so no system font is needed.
 		const body = `\\usepackage{fontspec}
-\\begin{tikzpicture}\\node[font=\\fontspec{Helvetica}]{System font};\\end{tikzpicture}`;
+\\begin{tikzpicture}\\node[font=\\fontspec{lmsans10-regular.otf}]{OpenType font};\\end{tikzpicture}`;
 
 		const lua = await compile(body, { engine: "dvilualatex" });
-		expect(lua.ok).toBe(true);
+		expectRendered(lua);
 
 		const latex = await compile(body, { engine: "latex" });
 		expect(latex.ok).toBe(false);

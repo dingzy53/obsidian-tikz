@@ -27,7 +27,16 @@ export interface SyncPlan {
 	stale: string[];
 }
 
-export function planSync(wanted: Iterable<string>, presentNames: Iterable<string>): SyncPlan {
+/**
+ * `complete` is false when some notes could not be read. Their diagrams are
+ * then missing from `wanted` although they are still in use, so nothing is
+ * stale until a complete scan says so.
+ */
+export function planSync(
+	wanted: Iterable<string>,
+	presentNames: Iterable<string>,
+	{ complete }: { complete: boolean },
+): SyncPlan {
 	const wantedSet = new Set(wanted);
 	const presentKeys = new Set<string>();
 	const stale: string[] = [];
@@ -36,7 +45,7 @@ export function planSync(wanted: Iterable<string>, presentNames: Iterable<string
 		const key = keyOfSharedFile(name);
 		if (key === null) continue;
 		presentKeys.add(key);
-		if (!wantedSet.has(key)) stale.push(name);
+		if (complete && !wantedSet.has(key)) stale.push(name);
 	}
 
 	const missing = [...wantedSet].filter((key) => !presentKeys.has(key));
