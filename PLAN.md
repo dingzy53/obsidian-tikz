@@ -1,6 +1,8 @@
 # PLAN: shared-diagram pruning and test assumptions (tikz)
 
-> Branch: `fix/shared-prune-and-test-assumptions` (from `main`) · Date: 2026-12-23 · Status: Planned. Nothing is implemented or tested yet.
+> Branch: `fix/shared-prune-and-test-assumptions` (from `main`) · Date: 2026-12-23 · Status: Implemented. All local checks and the full `test:e2e` pass (Linux).
+>
+> `npm run m1` passes too (33 of 33). Not run on macOS or Windows.
 >
 > Earlier plans were removed when finished and are preserved in git history.
 
@@ -9,7 +11,7 @@
 | # | Problem | Severity | Evidence |
 |---|---|---|---|
 | 1 | Shared diagrams are removed when their note cannot be read during a sync | Low: recoverable | Code reading |
-| 2 | Two real-TeX tests depend on what is installed | Low: tests only | Both failed here; causes likely, not confirmed |
+| 2 | Two real-TeX tests depend on what is installed | Low: tests only | Both failed here; causes confirmed |
 | 3 | `npm audit` reports 4 problems through SVGO | Low: no fix available | Audit output and code reading |
 | 4 | A failed E2E run is not retried | Low: CI only | Run history |
 
@@ -31,7 +33,9 @@ No problem was found in compiling, rendering or sanitizing. In the real-TeX suit
 
 These run only with `npm run m1`; `npm test` and CI skip them.
 
-**"negative control: the dvips driver silently drops shapes"** expects no paths and got some. Likely cause: this machine's dvisvgm is linked to Ghostscript (`libgs`, 10.06.0), which can convert the PostScript that the dvips driver writes. The test assumes a dvisvgm without Ghostscript support.
+**"negative control: the dvips driver silently drops shapes"** expects no paths and got some. Cause: this machine's dvisvgm is linked to Ghostscript (`libgs`, 10.06.0), which converts the PostScript that the dvips driver writes. The test assumes a dvisvgm without Ghostscript support. Confirmed by running the same DVI file with a stub `libgs` that reports itself as unusable: exit code 0 and no paths.
+
+`--no-specials=ps` cannot be used to check this: in dvisvgm 3.6 a list of names has no effect, even when it names every handler. Plain `--no-specials` works, but also drops the `dvisvgm:` specials of the right driver.
 
 **"LuaLaTeX supports system fonts via fontspec"** uses `\fontspec{Helvetica}`. No font with that name is installed here (fontconfig substitutes Nimbus Sans). A minimal fontspec document without that font compiled. Helvetica ships with macOS, so the test passes there.
 
@@ -69,7 +73,7 @@ Keep `permissions: actions: write`; it already covers reading runs. Keep the tim
 
 **Not changed:** the `check` job in `e2e.yml` crashes with `KeyError: 'abandoned'` on such a run, inside the third-party `alls-green` action. The run is red either way, which is correct.
 
-**Verify:** after merging, start the check by hand (add `workflow_dispatch:` to its triggers) and read its log. The workflow only runs from `main`, so it cannot be fully checked on this branch. Apply the same file to all seven repos so they stay identical.
+**Verify:** after merging, start the check by hand (it now has a `workflow_dispatch` trigger) and read its log. The workflow only runs from `main`, so it cannot be fully checked on this branch. Apply the same file to all seven repos so they stay identical.
 
 ## Fix design
 
@@ -80,13 +84,13 @@ Keep `permissions: actions: write`; it already covers reading runs. Keep the tim
 - Add `unread` to `SyncReport`, and let `describeSyncReport` add "N note(s) could not be read, nothing removed". The next complete sync prunes as usual.
 - `renderAllMissing` uses only `blocks`. It never deletes, so it needs no other change.
 
-Keep the rule in the pure module, so it can be tested without Obsidian: `planSync(wanted, present, { complete })` returns an empty `stale` list when `complete` is false.
+Keep the rule in the pure module, so it can be tested without Obsidian: `planSync(wanted, present, { complete })` returns an empty `stale` list when `complete` is false. The option is required, so a caller cannot forget it.
 
 ### B. Make the two tests independent of the machine
 
-- **Negative control:** run `dvisvgm -V1` once and skip the test when it lists Ghostscript, with a comment saying why. First confirm the cause by running the same document with Ghostscript support disabled. If shapes are still drawn, the cause is different and this plan is wrong.
-- **System font:** load a font that comes with TeX Live by file name, for example `\fontspec{lmsans10-regular.otf}`, and rename the test to "loads OpenType fonts via fontspec". The second half, where plain LaTeX must fail with the LuaLaTeX hint, does not depend on the font.
-- Check whether the unit tests already assert that the driver line comes before `\usepackage{tikz}`. If not, add that, since the negative control only guards it indirectly.
+- **Negative control:** no skip is needed. Set `GS_OPTIONS` to an option that Ghostscript rejects, for this test only. Ghostscript then does not start, and dvisvgm drops the shapes without an error, as a build without Ghostscript does. The test first checks that the plugin's own driver line still draws the circle under the same setting, so it cannot pass because everything is broken.
+- **System font:** load a font that comes with TeX Live by file name, for example `\fontspec{lmsans10-regular.otf}`, and rename the test to "LuaLaTeX loads OpenType fonts via fontspec, which plain LaTeX cannot". The second half, where plain LaTeX must fail with the LuaLaTeX hint, does not depend on the font.
+- The unit tests already assert that the driver line comes before `\usepackage{tikz}` for all three block shapes (`test/wrapSource.test.ts`), so nothing is added there.
 
 ### C. SVGO
 
@@ -94,14 +98,14 @@ Change nothing now. Do not run `npm audit fix --force`. Check again when svgo re
 
 ## Order of work
 
-1. `[ ]` A, with tests.
-2. `[ ]` Confirm the Ghostscript cause, then B.
-3. `[ ]` CI workflow.
+1. `[x]` A, with tests.
+2. `[x]` Confirm the Ghostscript cause, then B.
+3. `[x]` CI workflow. Its decisions were tested against simulated runs; check its log after merging.
 
 ## Tests to add
 
 - `test/sharedPlan.test.ts`: an incomplete scan gives no stale files but still lists missing ones; a complete scan behaves as now.
-- A sync test with a stub vault in which one note's `cachedRead` rejects: its shared file stays, a file no note uses also stays, and the next complete sync removes only the latter.
+- `test/sharedSync.test.ts`, with a stub vault in which one note's `cachedRead` rejects: its shared file stays, a file no note uses also stays, and the next complete sync removes only the latter. The `obsidian` package has no runtime code, so `vitest.config.ts` aliases it to `test/setup/obsidian.ts`.
 
 ## Verification
 

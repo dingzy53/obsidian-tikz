@@ -121,6 +121,7 @@ src/compiler/
   wrapSource.ts          \documentclass/\begin{document} auto-wrapping
 test/                    unit and integration tests (vitest); test/setup/
                          provides the real Node modules to the desktop code
+                         and a stub of the types-only `obsidian` package
 eslint.review.config.mjs what the community scanner checks (`npm run lint:review`)
 esbuild.shared.mjs       bundle options shared by esbuild.config.mjs and
                          test/mobileLoad.test.ts (+ .d.mts types)
