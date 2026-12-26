@@ -131,7 +131,7 @@ export function sanitizeMaxCacheEntries(value: unknown): number {
 	return Math.max(0, Math.floor(value));
 }
 
-const MAX_SHARED_ERRORS = 500;
+export const MAX_SHARED_ERRORS = 500;
 const SHARED_KEY_PATTERN = /^[0-9a-f]{64}$/;
 
 function sanitizeSharedErrors(raw: unknown): Record<string, SharedCompileError> {
@@ -153,12 +153,13 @@ function sanitizeSharedErrors(raw: unknown): Record<string, SharedCompileError> 
 }
 
 /** Normalises whatever is in `data.json` into a complete settings object. */
-export function mergeSettings(loaded: unknown): TikzSettings {
-	const raw = (loaded ?? {}) as Partial<TikzSettings> & {
+export function mergeSettings(loaded: unknown, configDir?: string): TikzSettings {
+	const raw = (loaded && typeof loaded === "object" && !Array.isArray(loaded) ? loaded : {}) as Partial<TikzSettings> & {
 		/** Pre-1.1 spelling, still present in existing `data.json` files. */
 		invertColorsInDarkMode?: unknown;
 	};
-	const merged: TikzSettings = { ...DEFAULT_SETTINGS, ...raw };
+	const known = Object.fromEntries(Object.entries(raw).filter(([key]) => SETTING_KEYS.has(key)));
+	const merged: TikzSettings = { ...DEFAULT_SETTINGS, ...known };
 
 	if (!ENGINE_IDS.includes(merged.engine)) merged.engine = DEFAULT_ENGINE;
 	if (!Array.isArray(merged.extraPathDirs)) merged.extraPathDirs = [];
@@ -190,13 +191,9 @@ export function mergeSettings(loaded: unknown): TikzSettings {
 	merged.zoomOnClick = typeof merged.zoomOnClick === "boolean" ? merged.zoomOnClick : DEFAULT_SETTINGS.zoomOnClick;
 	// Writing into the vault is opt-in, so only an explicit `true` turns it on.
 	merged.shareWithMobile = merged.shareWithMobile === true;
-	const folder = validateSharedFolder(merged.sharedFolder);
+	const folder = validateSharedFolder(merged.sharedFolder, configDir);
 	merged.sharedFolder = folder.ok ? folder.path : DEFAULT_SHARED_FOLDER;
 	merged.sharedErrors = sanitizeSharedErrors(raw.sharedErrors);
-	// Retired in #4: the "Restrict file access" toggle set `openin_any=p`, which
-	// is a no-op since TeX Live 2026 and broke luaotfload before that. Drop the
-	// stale key so it does not linger in `data.json`.
-	Reflect.deleteProperty(merged, "restrictFileAccess");
 	merged.enginePath = typeof merged.enginePath === "string" ? merged.enginePath : "";
 	merged.dvisvgmPath = typeof merged.dvisvgmPath === "string" ? merged.dvisvgmPath : "";
 
@@ -235,7 +232,7 @@ export function readSettingValue(settings: TikzSettings, key: string): unknown {
  * validation and clamping as one loaded from `data.json`. Unknown keys are
  * ignored.
  */
-export function applySettingChange(settings: TikzSettings, key: string, value: unknown): TikzSettings {
+export function applySettingChange(settings: TikzSettings, key: string, value: unknown, configDir?: string): TikzSettings {
 	if (!SETTING_KEYS.has(key)) return settings;
 
 	let next = value;
@@ -247,5 +244,5 @@ export function applySettingChange(settings: TikzSettings, key: string, value: u
 	} else if ((key === "enginePath" || key === "dvisvgmPath") && typeof value === "string") {
 		next = value.trim();
 	}
-	return mergeSettings({ ...settings, [key]: next });
+	return mergeSettings({ ...settings, [key]: next }, configDir);
 }

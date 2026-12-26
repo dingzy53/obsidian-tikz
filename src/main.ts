@@ -3,7 +3,7 @@ import type { DesktopServices } from "./desktop";
 import { registerTikzProcessor, type TikzRenderer } from "./render";
 import type { TikzApi } from "./settle";
 import { DEFAULT_SETTINGS, mergeSettings, TikzSettingTab, type TikzSettings } from "./settings";
-import type { SharedCompileError } from "./settingsModel";
+import { MAX_SHARED_ERRORS, type SharedCompileError } from "./settingsModel";
 import { SharedCleanupModal, SharedSync, describeSyncReport } from "./sharedSync";
 import { SharedDiagramStore } from "./sharedStore";
 import { DiagramZoomModal } from "./zoomModal";
@@ -24,6 +24,9 @@ export default class TikzPlugin extends Plugin {
 	sharedSync: SharedSync | undefined;
 	private renderer: TikzRenderer | null = null;
 	private unloaded = false;
+	private lastSave = Promise.resolve();
+	private pendingSave: Promise<void> | null = null;
+	private preambleTimer: number | null = null;
 	/**
 	 * For other plugins, as `app.plugins.plugins.tikz.api` (Folder to PDF
 	 * waits on it before printing). Public: only add to it, never change it.
@@ -55,7 +58,9 @@ export default class TikzPlugin extends Plugin {
 		}
 
 		this.shared = new SharedDiagramStore(this.app, () => this.settings.sharedFolder);
-		this.shared.registerEvents((ref) => this.registerEvent(ref));
+		this.app.workspace.onLayoutReady(() => {
+			if (!this.unloaded) this.shared.registerEvents((ref) => this.registerEvent(ref));
+		});
 		if (this.desktop) {
 			this.sharedSync = new SharedSync(this.app, this.desktop, this.shared, () => this.settings, {
 				record: (key, error) => this.recordSharedError(key, error),
@@ -98,6 +103,7 @@ export default class TikzPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		if (this.preambleTimer !== null) void this.saveSettings();
 		this.unloaded = true;
 		this.desktop?.compiles.stop();
 		this.renderer = null;
@@ -106,13 +112,30 @@ export default class TikzPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		this.settings = mergeSettings(await this.loadData());
+		this.settings = mergeSettings(await this.loadData(), this.app.vault.configDir);
 	}
 
-	async saveSettings(): Promise<void> {
-		await this.saveData(this.settings);
-		// Mutating the existing cache keeps the renderer's reference valid.
+	schedulePreambleSave(): void {
+		if (this.preambleTimer !== null) window.clearTimeout(this.preambleTimer);
+		this.preambleTimer = window.setTimeout(() => void this.saveSettings(), 300);
+	}
+
+	/** Coalesce synchronous changes and never overlap writes to data.json. */
+	saveSettings(): Promise<void> {
+		if (this.unloaded) return Promise.resolve();
+		if (this.preambleTimer !== null) window.clearTimeout(this.preambleTimer);
+		this.preambleTimer = null;
 		if (this.desktop) this.desktop.cache.maxEntries = this.settings.maxCacheEntries;
+		if (this.pendingSave) return this.pendingSave;
+		this.pendingSave = this.lastSave.then(async () => {
+			this.pendingSave = null;
+			await this.saveData({ ...this.settings });
+		}).catch((error: unknown) => {
+			console.error("[tikz] Could not save settings.", error);
+			if (!this.unloaded) new Notice("Could not save diagram settings.");
+		});
+		this.lastSave = this.pendingSave;
+		return this.pendingSave;
 	}
 
 	/**
@@ -126,7 +149,8 @@ export default class TikzPlugin extends Plugin {
 		if (this.unloaded) return;
 		if (this.desktop) this.desktop.cache.maxEntries = this.settings.maxCacheEntries;
 		if (!this.settings.shareWithMobile || before.sharedFolder !== this.settings.sharedFolder) this.sharedSync?.stop();
-		if (!this.desktop || before.sharedFolder !== this.settings.sharedFolder) {
+		if (before.sharedFolder !== this.settings.sharedFolder ||
+			(!this.desktop && JSON.stringify(before.sharedErrors) !== JSON.stringify(this.settings.sharedErrors))) {
 			this.reloadSharedDiagrams();
 		}
 		this.refreshAllDiagrams();
@@ -210,7 +234,12 @@ export default class TikzPlugin extends Plugin {
 	private recordSharedError(key: string, error: SharedCompileError): void {
 		const prev = this.settings.sharedErrors[key];
 		if (prev && prev.summary === error.summary && prev.hint === error.hint) return;
-		this.settings.sharedErrors = { ...this.settings.sharedErrors, [key]: error };
+		const next = { ...this.settings.sharedErrors };
+		delete next[key];
+		next[key] = error;
+		const keys = Object.keys(next);
+		if (keys.length > MAX_SHARED_ERRORS) delete next[keys[0]];
+		this.settings.sharedErrors = next;
 		void this.saveSettings();
 	}
 

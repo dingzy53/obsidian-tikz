@@ -51,7 +51,7 @@ export class TikzSettingTab extends PluginSettingTab {
 
 	override async setControlValue(key: string, value: unknown): Promise<void> {
 		// Same validation and clamping as settings loaded from data.json.
-		this.plugin.settings = applySettingChange(this.plugin.settings, key, value);
+		this.plugin.settings = applySettingChange(this.plugin.settings, key, value, this.app.vault.configDir);
 		await this.plugin.saveSettings();
 
 		switch (key) {
@@ -407,7 +407,8 @@ export class TikzSettingTab extends PluginSettingTab {
 			area.inputEl.rows = 12;
 			area.inputEl.spellcheck = false;
 			area.setValue(this.plugin.settings.defaultPreamble).onChange((value) => {
-				void this.setControlValue("defaultPreamble", value);
+				this.plugin.settings.defaultPreamble = value;
+				this.plugin.schedulePreambleSave();
 			});
 		});
 	}
@@ -467,8 +468,16 @@ export class TikzSettingTab extends PluginSettingTab {
 		if (!desktop) return;
 		const name = which === "engine" ? this.plugin.settings.engine : "dvisvgm";
 		const notice = new Notice(`Looking for ${name}…`, 0);
-		const found = await desktop.detectBinaryViaLoginShell(name);
-		notice.hide();
+		let found: string | null;
+		try {
+			found = await desktop.detectBinaryViaLoginShell(name);
+		} catch (error) {
+			console.error("[tikz] Binary detection failed.", error);
+			new Notice(`Could not look up ${name}.`);
+			return;
+		} finally {
+			notice.hide();
+		}
 
 		if (!found) {
 			new Notice(`Could not find "${name}" in your login shell. Is a TeX distribution installed?`);

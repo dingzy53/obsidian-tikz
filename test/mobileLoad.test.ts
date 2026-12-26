@@ -384,6 +384,33 @@ describe("mobile load path (no Node)", () => {
 		expect(plugin.desktop).toBeUndefined();
 		expect(nodeRequests(requested)).toEqual([]);
 
+		// Several changes in the same turn share a write. Changes arriving
+		// during an in-flight write must be saved afterwards.
+		const writable = plugin as unknown as {
+			settings: { maxCacheEntries: number };
+			saveData(snapshot: { maxCacheEntries: number }): Promise<void>;
+			saveSettings(): Promise<void>;
+		};
+		const writes: number[] = [];
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		writable.saveData = async (snapshot) => {
+			writes.push(snapshot.maxCacheEntries);
+			await gate;
+		};
+		writable.settings.maxCacheEntries = 8;
+		const firstSave = writable.saveSettings();
+		writable.settings.maxCacheEntries = 10;
+		const secondSave = writable.saveSettings();
+		await Promise.resolve();
+		writable.settings.maxCacheEntries = 12;
+		const thirdSave = writable.saveSettings();
+		await Promise.resolve();
+		expect(writes).toEqual([10]);
+		release();
+		await Promise.all([firstSave, secondSave, thirdSave]);
+		expect(writes).toEqual([10, 12]);
+
 		// The processor renders from the shared folder.
 		const processor = harness.processors.get("tikz");
 		expect(processor).toBeDefined();
