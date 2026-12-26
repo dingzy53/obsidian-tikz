@@ -53,6 +53,26 @@ describe("detectTier", () => {
 describe("wrapTikzSource", () => {
 	const base = { preamble: DEFAULT_PREAMBLE, injectDvisvgmDriver: true };
 
+	it("recognises comments after line breaks but keeps escaped percent signs", () => {
+		expect(detectTier("row\\\\% \\documentclass{x}")).toBe(3);
+		expect(detectTier("row\\\\\\% \\documentclass{x}")).toBe(1);
+	});
+
+	it("does not count commented or similarly named packages as loaded", () => {
+		const { loaded } = wrapTikzSource({
+			...base, packages: "on-demand", source: "\\addplot{x};",
+			preamble: "% \\usepackage{pgfplots}\n\\usepackage{pgfplots-extra}",
+		});
+		expect(loaded).toContain("pgfplots");
+	});
+
+	it("passes options before the default preamble loads TikZ", () => {
+		const options = "\\PassOptionsToPackage{dvipsnames}{xcolor}";
+		const { tex } = wrapTikzSource({ ...base, source: options + "\n\\draw (1,1);" });
+		expect(tex.indexOf(options)).toBeGreaterThan(0);
+		expect(tex.indexOf(options)).toBeLessThan(tex.indexOf("\\usepackage{tikz}"));
+	});
+
 	it("leaves a tier-1 document alone apart from the pgf driver line", () => {
 		const source = "\\documentclass{article}\n\\begin{document}hi\\end{document}";
 		const { tex, tier } = wrapTikzSource({ ...base, source });
