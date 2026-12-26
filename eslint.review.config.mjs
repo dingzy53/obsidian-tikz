@@ -9,8 +9,8 @@
  * - the stricter layer applied to newer submissions (rules listed below);
  * - `obsidianmd/validate-manifest` and `validate-license` on (the scanner
  *   runs those checks separately);
- * - `obsidianmd/no-nodejs-modules` as for `isDesktopOnly: false`, the value
- *   the next release ships (AGENTS.md "Pending for the next release").
+ * - `obsidianmd/no-nodejs-modules` as for `isDesktopOnly: false`, as
+ *   declared in manifest.json.
  *
  * Every finding is an error here, although the scanner reports most as
  * warnings: the goal is zero.
@@ -141,7 +141,8 @@ export default defineConfig([
     "**/*.mjs",
     "**/*.cts",
     "**/*.mts",
-    "**/vite*",
+    "**/vitest.config.*",
+    "**/vite.config.*",
     "**/scripts/**",
     "**/docs/**",
     "**/i18n/**",
