@@ -218,9 +218,12 @@ export class DiagramCache {
 			return;
 		}
 
+		// Most writes are below the limit. Avoid a stat for every drawing on
+		// every cache fill, especially during a whole-vault render.
+		const candidates = names.filter((name) => name.endsWith(".svg"));
+		if (candidates.length <= this.maxEntries) return;
 		const svgs: { name: string; mtimeMs: number }[] = [];
-		for (const name of names) {
-			if (!name.endsWith(".svg")) continue;
+		for (const name of candidates) {
 			try {
 				const stat = await fsp.stat(path.join(this.dir, name));
 				svgs.push({ name, mtimeMs: stat.mtimeMs });
