@@ -53,6 +53,7 @@ const fakeDocument = {
 // --- A minimal DOM stand-in -------------------------------------------------
 
 class FakeElement {
+	readonly win = timers;
 	parent: FakeElement | null = null;
 	hidden = false;
 	children: FakeElement[] = [];
@@ -395,7 +396,7 @@ describe("mobile load path (no Node)", () => {
 		// Synced files are untrusted: the real sanitiser ran (script gone, ids
 		// namespaced) even though nothing was compiled here.
 		expect(svg?.imported).not.toContain("script");
-		expect(svg?.imported).toMatch(/id="tikz-[0-9a-f]{8}-g0-1"/);
+		expect(svg?.imported).toMatch(/id="tikz-[0-9]+-g0-1"/);
 		expect(host.all().some((el) => el.classes.has("tikz-pending"))).toBe(false);
 
 		// A block with no shared file yet says so, without an error.
@@ -417,6 +418,11 @@ describe("mobile load path (no Node)", () => {
 		processor?.(brokenSource, visibleView.createDiv(), { addChild: (child: { load(): void }) => child.load() });
 		processor?.(brokenSource, hiddenView.createDiv(), { addChild: (child: { load(): void }) => child.load() });
 		expect(await plugin.api.whenSettled(page)).toEqual({ errors: 1 });
+		const second = visibleView.all().find((el) => el.imported !== null)?.imported;
+		expect(second).toContain("g0-1");
+		expect(second).not.toEqual(svg?.imported);
+		const id = second?.match(/id="([^"]+)"/)?.[1];
+		expect(second).toContain(`href="#${id}"`);
 
 		// The settings tab only shows rows that work here, and building it
 		// touches nothing desktop-only.

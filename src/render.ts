@@ -25,6 +25,10 @@ import { scopedDarkTheme } from "./theme";
 /** Fence language tag. Unchanged from the upstream plugin, on purpose. */
 export const CODE_BLOCK_LANGUAGE = "tikz";
 
+// The same cached drawing can appear in several panes and the print root.
+// Each insertion needs its own paint servers, masks and glyph definitions.
+let nextSvgId = 0;
+
 /**
  * Obsidian tags `<body>` with `theme-dark` / `theme-light`, and fires
  * `css-change` when that flips (including on a mid-session theme switch).
@@ -160,10 +164,11 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		this.endUnload = resolve;
 	});
 	private rawSvg: string | null = null;
-	/** Local cache key on desktop, shared key on mobile; also names the SVG ids. */
+	/** Local cache key on desktop. */
 	private cacheKey = "";
 	/** Key of this block in the shared folder; computed lazily on desktop. */
 	private sharedKey = "";
+	private readGeneration = 0;
 	private loadingTimer: number | null = null;
 	/** {@link displayKey} of what is currently on screen. */
 	private shownKey = "";
@@ -272,7 +277,7 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 
 	private stopLoadingTimer(): void {
 		if (this.loadingTimer !== null) {
-			window.clearInterval(this.loadingTimer);
+			this.container.win.clearInterval(this.loadingTimer);
 			this.loadingTimer = null;
 		}
 	}
@@ -310,7 +315,7 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		try {
 			prepared = prepareSvgForDisplay(
 				this.rawSvg,
-				`tikz-zoom-${this.cacheKey.slice(0, 8)}-`,
+				`tikz-zoom-${++nextSvgId}-`,
 				settings.colorAdaptation,
 				isDark,
 			);
@@ -327,13 +332,14 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		this.errored = false;
 		this.setZoomable(false);
 		this.container.empty();
+		this.container.classList.remove("tikz-light-canvas");
 		const box = this.container.createDiv({ cls: "tikz-loading" });
 		const started = Date.now();
 		const label = box.createSpan({ text });
 
 		// Compiles are no longer near-instant, so show that time is passing
 		// rather than letting the block look frozen.
-		this.loadingTimer = window.setInterval(() => {
+		this.loadingTimer = this.container.win.setInterval(() => {
 			const seconds = Math.round((Date.now() - started) / 1000);
 			label.setText(`${text} ${seconds}s`);
 		}, 500);
@@ -343,7 +349,7 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		const desktop = this.deps.desktop;
 		if (!desktop) {
 			this.sharedKey = await computeSharedKey(tidyTikzSource(this.source));
-			this.cacheKey = this.sharedKey;
+			if (this.unloaded) return;
 			await this.renderFromShared(true);
 			return;
 		}
@@ -417,8 +423,12 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 	/** Mobile: show the diagram a desktop put in the shared folder. */
 	private async renderFromShared(showSpinner: boolean): Promise<void> {
 		if (showSpinner) this.showLoading("Loading diagram…");
-		const svg = await this.deps.shared.read(this.sharedKey);
-		if (this.unloaded) return;
+		const generation = ++this.readGeneration;
+		const svg = await this.deps.shared.read(this.sharedKey).catch((error: unknown) => {
+			if (generation === this.readGeneration) throw error;
+			return null;
+		});
+		if (this.unloaded || generation !== this.readGeneration) return;
 		this.stopLoadingTimer();
 		if (svg) {
 			if (svg === this.rawSvg) return;
@@ -475,7 +485,7 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		const isDark = isDarkTheme(this.container);
 		// Namespacing ids per diagram keeps multiple inline diagrams from
 		// resolving each other's glyph references.
-		const prefix = `tikz-${this.cacheKey.slice(0, 8)}-`;
+		const prefix = `tikz-${++nextSvgId}-`;
 		this.shownKey = this.displayKey(settings);
 
 		let element: Element;
@@ -533,6 +543,7 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		this.errored = true;
 		this.setZoomable(false);
 		this.container.empty();
+		this.container.classList.remove("tikz-light-canvas");
 		const box = this.container.createDiv({ cls: "tikz-error" });
 
 		box.createDiv({
@@ -555,10 +566,14 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		const actions = box.createDiv({ cls: "tikz-error-actions" });
 
 		actions.createEl("button", { text: "Copy log" }).onclick = () => {
-			void navigator.clipboard
-				.writeText(failure.log)
-				.then(() => new Notice("Compiler log copied."))
-				.catch(() => new Notice("Could not copy the log to the clipboard."));
+			void (async () => {
+				try {
+					await this.container.win.navigator.clipboard.writeText(failure.log);
+					new Notice("Compiler log copied.");
+				} catch {
+					new Notice("Could not copy the log to the clipboard.");
+				}
+			})();
 		};
 
 		actions.createEl("button", { text: "Open settings" }).onclick = () => {

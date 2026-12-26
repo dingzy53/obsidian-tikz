@@ -8,6 +8,7 @@ import type { App } from "obsidian";
 import {
 	ZOOM_STEP,
 	centred,
+	clampScale,
 	fitScale,
 	pan,
 	pinch,
@@ -88,6 +89,7 @@ export class DiagramZoomModal extends Modal {
 	onClose(): void {
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
+		this.pointers.clear();
 		this.contentEl.empty();
 		this.viewport = this.stage = this.svg = this.zoomLabel = null;
 	}
@@ -127,8 +129,12 @@ export class DiagramZoomModal extends Modal {
 		viewport.addEventListener("pointerdown", (evt) => {
 			if (evt.pointerType === "mouse" && evt.button !== 0) return;
 			if (this.pointers.size >= 2) return;
+			try {
+				viewport.setPointerCapture(evt.pointerId);
+			} catch {
+				return; // The pointer was already cancelled.
+			}
 			this.pointers.set(evt.pointerId, this.localPoint(evt));
-			viewport.setPointerCapture(evt.pointerId);
 			viewport.addClass("is-dragging");
 		});
 		viewport.addEventListener("pointermove", (evt) => {
@@ -154,17 +160,18 @@ export class DiagramZoomModal extends Modal {
 		});
 		const endDrag = (evt: PointerEvent): void => {
 			if (!this.pointers.delete(evt.pointerId)) return;
-			if (viewport.hasPointerCapture(evt.pointerId)) viewport.releasePointerCapture(evt.pointerId);
+			// Pointer up and cancellation release capture automatically.
 			if (this.pointers.size === 0) viewport.removeClass("is-dragging");
 		};
 		viewport.addEventListener("pointerup", endDrag);
 		viewport.addEventListener("pointercancel", endDrag);
+		viewport.addEventListener("lostpointercapture", endDrag);
 
 		viewport.addEventListener("dblclick", (evt) => {
 			evt.preventDefault();
 			this.touched = true;
 			const fitted = fitScale(this.natural, this.viewportSize());
-			const target = Math.abs(this.state.scale - fitted) < 0.01 ? Math.max(DOUBLE_CLICK_SCALE, fitted * 2) : fitted;
+			const target = Math.abs(this.state.scale - fitted) < 0.01 ? clampScale(Math.max(DOUBLE_CLICK_SCALE, fitted * 2)) : fitted;
 			if (target === fitted) {
 				this.fit();
 			} else {
@@ -246,7 +253,7 @@ export class DiagramZoomModal extends Modal {
 
 	private localPoint(evt: MouseEvent): Point {
 		const rect = this.viewport?.getBoundingClientRect();
-		if (!rect || !this.viewport || rect.width === 0) return { x: 0, y: 0 };
+		if (!rect || !this.viewport || rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
 		// Convert from (possibly transformed) screen pixels to layout pixels.
 		const sx = this.viewport.clientWidth / rect.width;
 		const sy = this.viewport.clientHeight / rect.height;
