@@ -125,7 +125,7 @@ export default class TikzPlugin extends Plugin {
 		await this.loadSettings();
 		if (this.unloaded) return;
 		if (this.desktop) this.desktop.cache.maxEntries = this.settings.maxCacheEntries;
-		if (before.shareWithMobile && !this.settings.shareWithMobile) this.sharedSync?.stop();
+		if (!this.settings.shareWithMobile || before.sharedFolder !== this.settings.sharedFolder) this.sharedSync?.stop();
 		if (!this.desktop || before.sharedFolder !== this.settings.sharedFolder) {
 			this.reloadSharedDiagrams();
 		}
@@ -147,7 +147,7 @@ export default class TikzPlugin extends Plugin {
 		if (!this.sharedSync) return;
 		try {
 			const report = await this.sharedSync.syncNow();
-			if (notify) new Notice(`Shared diagrams: ${describeSyncReport(report)}.`);
+			if (notify && !this.unloaded) new Notice(`Shared diagrams: ${describeSyncReport(report)}.`);
 		} catch (error) {
 			console.error("[tikz] Updating the shared diagrams failed.", error);
 			new Notice("Could not update the shared diagrams; see the developer console.");
@@ -159,7 +159,9 @@ export default class TikzPlugin extends Plugin {
 		if (!this.sharedSync) return;
 		try {
 			const report = await this.sharedSync.renderAllMissing();
+			if (this.unloaded) return;
 			const parts = [`${report.rendered} rendered`];
+			if (report.unread) parts.push(`${report.unread} note(s) could not be read`);
 			if (report.failed) parts.push(`${report.failed} failed (open those notes to see the error)`);
 			if (report.cancelled) parts.push("stopped early");
 			new Notice(`Render all for mobile: ${parts.join(", ")}.`);
@@ -175,22 +177,29 @@ export default class TikzPlugin extends Plugin {
 	 */
 	confirmSharedCleanup(onDone: () => void): void {
 		this.sharedSync?.stop();
-		const count = this.shared.list().length;
+		const folder = this.shared.folderPath;
+		const active = (): boolean => !!this.desktop && !this.unloaded && !this.settings.shareWithMobile &&
+			this.shared.folderPath === folder;
+		const count = active() ? this.shared.list().length : 0;
 		if (count === 0) {
 			onDone();
 			return;
 		}
-		new SharedCleanupModal(this.app, count, this.shared.folderPath, (deleteFiles) => {
-			if (!deleteFiles) {
+		new SharedCleanupModal(this.app, count, folder, (deleteFiles) => {
+			if (!deleteFiles || !active()) {
 				onDone();
 				return;
 			}
-			void this.deleteSharedDiagrams().finally(onDone);
+			void this.deleteSharedDiagrams(active).catch((error: unknown) => {
+				console.error("[tikz] Could not delete shared diagrams.", error);
+				new Notice("Could not delete shared diagrams.");
+			}).finally(onDone);
 		}).open();
 	}
 
-	async deleteSharedDiagrams(): Promise<void> {
-		const removed = await this.shared.deleteAll();
+	private async deleteSharedDiagrams(active: () => boolean): Promise<void> {
+		const removed = await this.shared.deleteAll(active);
+		if (!active()) return;
 		if (Object.keys(this.settings.sharedErrors).length > 0) {
 			this.settings.sharedErrors = {};
 			await this.saveSettings();

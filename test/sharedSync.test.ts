@@ -62,6 +62,7 @@ describe("SharedSync.syncNow", () => {
 		} as unknown as App;
 		const desktop = {
 			cache: { get: async () => cached },
+			cpuCount: () => 2,
 			localKey: () => "local",
 		} as unknown as DesktopServices;
 
@@ -84,6 +85,30 @@ describe("SharedSync.syncNow", () => {
 		expect(errors.prune).toHaveBeenCalledWith(new Set([firstKey, secondKey]));
 		expect(complete).toMatchObject({ removed: 1, unread: 0 });
 		expect(describeSyncReport(complete)).not.toContain("could not be read");
+	});
+
+	it("does not prune or update errors when stopped during a scan", async () => {
+		const pending = sync.syncNow();
+		sync.stop();
+		await pending;
+		expect(sharedNames()).toEqual(names(secondKey, UNUSED));
+		expect(errors.clear).not.toHaveBeenCalled();
+		expect(errors.prune).not.toHaveBeenCalled();
+		expect(sync.lastReport).toBeNull();
+	});
+
+	it("does not revive a cancelled render when the next sync starts", async () => {
+		cached = "<svg/>";
+		const render = sync.renderAllMissing();
+		sync.stop();
+		const next = sync.syncNow();
+		expect(await render).toMatchObject({ cancelled: true, rendered: 0 });
+		expect(await next).toMatchObject({ copied: 1, removed: 1 });
+	});
+
+	it("reports unread notes while rendering", async () => {
+		unreadable.add("first.md");
+		expect(await sync.renderAllMissing()).toMatchObject({ unread: 1, cancelled: false });
 	});
 
 	it("still copies cached diagrams of the notes it could read", async () => {

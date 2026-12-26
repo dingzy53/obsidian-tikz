@@ -452,8 +452,8 @@ describe("mobile load path (no Node)", () => {
 			.find((group) => group.heading === "Mobile")
 			?.items?.filter(shown)
 			.map((item) => item.name);
-		// "Delete shared diagrams" shows because the folder holds a file.
-		expect(mobileRows).toEqual(["Diagrams on this device", "Shared folder", "Shared diagrams", "Delete shared diagrams"]);
+		// Synced diagrams can only be deleted on desktop, even with sharing off.
+		expect(mobileRows).toEqual(["Diagrams on this device", "Shared folder", "Shared diagrams"]);
 		expect(nodeRequests(requested)).toEqual([]);
 	}, 60_000);
 });

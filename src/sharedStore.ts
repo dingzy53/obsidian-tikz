@@ -115,8 +115,9 @@ export class SharedDiagramStore {
 	 * Deletes every shared diagram, then the folder if nothing else is left in
 	 * it. Files that are not ours keep the folder alive.
 	 */
-	async deleteAll(): Promise<number> {
-		const removed = await this.deleteNames(this.list().map((file) => file.name));
+	async deleteAll(active: () => boolean = () => true): Promise<number> {
+		const removed = await this.deleteNames(this.list().map((file) => file.name), active);
+		if (!active()) return removed;
 		const folder = this.app.vault.getFolderByPath(this.folderPath);
 		if (folder instanceof TFolder && folder.children.length === 0) {
 			await this.app.fileManager.trashFile(folder).catch(() => undefined);

@@ -8,7 +8,10 @@ export class TFile {}
 export class TFolder {}
 export class MarkdownRenderChild {}
 export class Modal {}
-export class Notice {}
+export class Notice {
+	setMessage(): void {}
+	hide(): void {}
+}
 export class Setting {}
 
 export function normalizePath(path: string): string {

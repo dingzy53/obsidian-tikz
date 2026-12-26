@@ -369,9 +369,9 @@ export class TikzSettingTab extends PluginSettingTab {
 				{
 					name: "Delete shared diagrams",
 					desc: "Remove shared SVGs from the vault while keeping any unrelated files.",
-					visible: () => !sharing() && this.plugin.shared.list().length > 0,
+					visible: () => this.isDesktop() && !sharing() && this.plugin.shared.list().length > 0,
 					action: () => {
-						void this.plugin.deleteSharedDiagrams().then(() => this.update());
+						this.plugin.confirmSharedCleanup(() => this.update());
 					},
 				},
 			],
