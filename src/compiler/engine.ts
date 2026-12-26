@@ -466,6 +466,7 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 	const jobName = options.jobName ?? "diagram";
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_SECONDS * 1000;
 	const workDir = options.workDir ?? createWorkDir();
+	let scratchReady = false;
 
 	const wrap = (packages: PackageLoading): WrappedSource =>
 		wrapTikzSource({
@@ -492,19 +493,8 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 		log: capLog(log),
 		tex,
 		durationMs: Date.now() - started,
-		workDir,
+		workDir: scratchReady ? workDir : "",
 	});
-
-	try {
-		await fsp.mkdir(workDir, { recursive: true });
-	} catch (error) {
-		return fail(
-			"io-error",
-			`Could not create the scratch directory: ${workDir}`,
-			error instanceof Error ? error.message : String(error),
-			"Check that the system temp directory is writable.",
-		);
-	}
 
 	// No `openin_any`: it never sandboxed reads and broke luaotfload (#4). See
 	// AGENTS.md rule 8.
@@ -548,6 +538,18 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 		);
 	}
 
+	try {
+		await fsp.mkdir(workDir, { recursive: true });
+		scratchReady = true;
+	} catch (error) {
+		return fail(
+			"io-error",
+			`Could not create the scratch directory: ${workDir}`,
+			error instanceof Error ? error.message : String(error),
+			"Check that the system temp directory is writable.",
+		);
+	}
+
 	const engineBin = engineResolved.path;
 	const dvisvgmBin = dvisvgmResolved.path;
 
@@ -584,15 +586,23 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 			extraDirs: options.extraPathDirs,
 		});
 		const engineLogFile = await readIfExists(path.join(workDir, `${jobName}.log`));
-		engineLog = joinLog([engineRun.stderr, engineLogFile ?? engineRun.stdout]);
+		engineLog = joinLog([engineRun.stderr, engineLogFile?.trim() || engineRun.stdout]);
 
 		// Heavy packages are loaded only when a block seems to use them. If it
 		// failed without some of them, compile once more with all of them (the
 		// 1.0–1.2 preamble), so a missed detection costs time, never a
 		// diagram. Not after a timeout (that would double the wait) or a
 		// spawn failure (nothing to do with packages).
-		const failed = engineRun.code !== 0 || /^!\s?/m.test(engineLog);
+		const failed = engineRun.code !== 0;
 		if (failed && !engineRun.timedOut && !engineRun.spawnError && wrapped.skipped.length > 0) {
+			// Do not feed partial auxiliary files or a stale output to the retry.
+			try {
+				await Promise.all(["aux", "log", "out", spec.artifactExt].map((ext) =>
+					fsp.rm(path.join(workDir, `${jobName}.${ext}`), { force: true }),
+				));
+			} catch (error) {
+				return fail("io-error", "Could not prepare a clean retry.", joinLog([engineLog, String(error)]));
+			}
 			wrapped = wrap("all");
 			tex = wrapped.tex;
 			continue;
@@ -620,7 +630,7 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 		);
 	}
 
-	if (engineRun.code !== 0 || /^!\s?/m.test(engineLog)) {
+	if (engineRun.code !== 0) {
 		const summary = extractErrorSummary(engineLog) ?? `The TeX engine exited with code ${engineRun.code}.`;
 		return fail("compile-error", summary, engineLog, deriveHint(engineLog, options.engine));
 	}
