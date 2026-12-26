@@ -14,6 +14,11 @@ export default tseslint.config(
 	},
 	...tseslint.configs.recommended,
 	{
+		// The desktop guard requires lazy Node imports in this module only.
+		files: ["src/desktop.ts"],
+		rules: { "@typescript-eslint/no-require-imports": "off" },
+	},
+	{
 		files: ["**/*.ts"],
 		rules: {
 			// The codebase should not need `any`; AGENTS.md requires a comment
