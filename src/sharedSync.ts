@@ -16,7 +16,6 @@ import { App, Modal, Notice, Setting } from "obsidian";
 import { normalizePreamble } from "./compiler/wrapSource";
 import type { DesktopServices } from "./desktop";
 import { resolveConcurrency } from "./limiter";
-import { startCompile } from "./render";
 import type { SharedCompileError, TikzSettings } from "./settingsModel";
 import { extractTikzSources, mayContainTikz } from "./shared/scan";
 import { planSync } from "./shared/plan";
@@ -200,7 +199,7 @@ export class SharedSync {
 				const cachedSvg = await this.desktop.cache.get(localKey);
 				let svg = cachedSvg;
 				if (!svg) {
-					const compiled = await startCompile(localKey, tidied, settings, this.desktop);
+					const compiled = await this.desktop.compiles.run(localKey, tidied, settings, this.desktop);
 					if (compiled.ok) {
 						svg = compiled.svg;
 					} else {
@@ -219,7 +218,7 @@ export class SharedSync {
 				}
 			};
 
-			// As many workers as compiles may run at once (`startCompile`'s
+			// As many workers as compiles may run at once (the compiler's
 			// limiter would queue any more anyway). Each takes the next diagram
 			// only after checking for a cancel, so stopping takes effect within
 			// one compile per worker rather than after the whole queue.

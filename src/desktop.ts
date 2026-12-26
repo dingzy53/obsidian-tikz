@@ -22,6 +22,7 @@
  * Enforced by `eslint.config.mjs` and `test/mobileLoad.test.ts`.
  */
 
+import { CompileQueue } from "./compileQueue";
 import { FileSystemAdapter, Notice, Platform } from "obsidian";
 import type { App, PluginManifest } from "obsidian";
 import { computeCacheKey, DiagramCache, type CacheKeyInput } from "./cache";
@@ -37,6 +38,7 @@ import {
 import { nodeApi, provideNodeApi, type NodeApi } from "./nodeApi";
 
 export interface DesktopServices {
+	compiles: CompileQueue;
 	/** Absolute path of this plugin's own folder. */
 	pluginDir: string;
 	/** The local, unsynced render cache under the plugin folder. */
@@ -121,6 +123,7 @@ export async function createDesktopServices(
 		pluginDir,
 		cache,
 		localKey: computeCacheKey,
+		compiles: new CompileQueue(),
 		compile: compileTikz,
 		cpuCount: () => os.cpus().length,
 		// Scratch directories from an interrupted session are not in use any

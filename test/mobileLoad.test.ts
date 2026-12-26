@@ -305,6 +305,7 @@ function loadBundle(
 		},
 		console,
 		crypto: globalThis.crypto,
+		AbortController,
 		TextEncoder,
 		TextDecoder,
 		window: { ...timers },

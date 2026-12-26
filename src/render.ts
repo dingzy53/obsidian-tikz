@@ -11,10 +11,9 @@
 
 import { MarkdownRenderChild, Notice } from "obsidian";
 import type { MarkdownPostProcessorContext, Plugin } from "obsidian";
-import type { CompileFailure, CompileResult } from "./compiler/engineSpecs";
+import type { CompileFailure } from "./compiler/engineSpecs";
 import { normalizePreamble, tidyTikzSource } from "./compiler/wrapSource";
 import type { DesktopServices } from "./desktop";
-import { Limiter, resolveConcurrency } from "./limiter";
 import type { SharedCompileError, TikzSettings } from "./settingsModel";
 import { countShownErrors, waitForSettled } from "./settle";
 import { computeSharedKey } from "./shared/sharedKey";
@@ -82,66 +81,6 @@ export interface TikzRenderer {
 	 * with the number of shown diagrams that show an error.
 	 */
 	whenSettled(root: HTMLElement): Promise<{ errors: number }>;
-}
-
-/**
- * In-flight compiles, keyed by cache key. Scrolling past several identical
- * blocks must not spawn several identical TeX processes (plan §6.6): the
- * second block with the same content shares the first one's promise.
- */
-const inFlight = new Map<string, Promise<CompileResult>>();
-
-/**
- * Bounds how many TeX processes run at once. The compile timeout only starts
- * when a task gets its slot, so time spent queued never counts against it.
- */
-const compileLimiter = new Limiter(1);
-
-/**
- * Compiles `source` (once per `key` at a time, within the concurrency limit)
- * and stores a success in the local cache. Shared by the renderer and the
- * "Render all for mobile" pass.
- */
-export function startCompile(
-	key: string,
-	source: string,
-	settings: TikzSettings,
-	desktop: DesktopServices,
-): Promise<CompileResult> {
-	const existing = inFlight.get(key);
-	if (existing) return existing;
-
-	compileLimiter.setMax(resolveConcurrency(settings.maxConcurrentCompiles, desktop.cpuCount()));
-
-	const promise = (async (): Promise<CompileResult> => {
-		const result = await compileLimiter.run(() =>
-			desktop.compile({
-				source,
-				preamble: normalizePreamble(settings.defaultPreamble),
-				engine: settings.engine,
-				enginePath: settings.enginePath,
-				dvisvgmPath: settings.dvisvgmPath,
-				extraPathDirs: settings.extraPathDirs,
-				packages: settings.heavyPackages,
-				allowShellEscape: settings.allowShellEscape,
-				timeoutMs: settings.compileTimeoutSeconds * 1000,
-			}),
-		);
-		// Persisted here rather than in the component: a block that scrolls
-		// away or is re-rendered mid-compile must not throw away a finished
-		// (and expensive) compile.
-		if (result.ok) {
-			await desktop.cache.set(key, result.svg).catch((error: unknown) => {
-				console.warn("[tikz] Could not write the diagram cache.", error);
-			});
-		}
-		return result;
-	})().finally(() => {
-		inFlight.delete(key);
-	});
-
-	inFlight.set(key, promise);
-	return promise;
 }
 
 /**
@@ -376,7 +315,7 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 			return;
 		}
 
-		const result = await startCompile(this.cacheKey, this.source, settings, desktop);
+		const result = await desktop.compiles.run(this.cacheKey, this.source, settings, desktop);
 		if (this.unloaded) return;
 		this.stopLoadingTimer();
 
@@ -395,7 +334,7 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 			};
 			void computeSharedKey(tidied)
 				.then((key) => {
-					if (!this.unloaded) this.deps.recordSharedError?.(key, errorInfo);
+					if (!this.unloaded && this.deps.getSettings().shareWithMobile) this.deps.recordSharedError?.(key, errorInfo);
 				})
 				.catch(() => undefined);
 		}
@@ -411,10 +350,14 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 		if (!this.deps.getSettings().shareWithMobile) return;
 		const shared = this.deps.shared;
 		void (async () => {
+			const folder = shared.folderPath;
+			const active = (): boolean =>
+				!this.unloaded && this.deps.getSettings().shareWithMobile && shared.folderPath === folder;
 			const key = await computeSharedKey(tidied);
+			if (!active()) return;
 			this.deps.clearSharedError?.(key);
 			if (onlyIfMissing && (await shared.has(key))) return;
-			await shared.write(key, svg);
+			if (active()) await shared.write(key, svg, active);
 		})().catch((error: unknown) => {
 			console.warn("[tikz] Could not write the shared diagram.", error);
 		});
@@ -516,9 +459,9 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 	}
 
 	private failUnexpectedly(error: unknown): void {
-		console.error("[tikz] Rendering failed unexpectedly.", error);
 		this.stopLoadingTimer();
 		if (this.unloaded) return;
+		console.error("[tikz] Rendering failed unexpectedly.", error);
 		this.showDisplayError(error);
 	}
 
@@ -590,6 +533,10 @@ class DiagramRenderComponent extends MarkdownRenderChild {
 
 export function registerTikzProcessor(plugin: Plugin, deps: RenderDeps): TikzRenderer {
 	const mounted = new Set<DiagramRenderComponent>();
+	plugin.register(() => {
+		for (const component of mounted) component.unload();
+		mounted.clear();
+	});
 
 	plugin.registerMarkdownCodeBlockProcessor(CODE_BLOCK_LANGUAGE, (source, el, ctx: MarkdownPostProcessorContext) => {
 		// Managed by the post-processor context so a note closed mid-compile

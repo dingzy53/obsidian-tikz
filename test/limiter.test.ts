@@ -35,6 +35,20 @@ describe("Limiter", () => {
 		expect(limiter.running).toBe(0);
 	});
 
+	it("settles waiting tasks without starting them when cleared", async () => {
+		const limiter = new Limiter(1);
+		const gate = deferred();
+		const active = limiter.run(() => gate.promise);
+		let ran = false;
+		const queued = limiter.run(async () => { ran = true; });
+		limiter.clearQueued();
+		await expect(queued).rejects.toThrow("stopped");
+		gate.resolve();
+		await active;
+		expect(ran).toBe(false);
+		expect(limiter.queued).toBe(0);
+	});
+
 	it("starts queued tasks in order", async () => {
 		const limiter = new Limiter(1);
 		const order: number[] = [];

@@ -108,6 +108,7 @@ function runProcess(
 		cwd: string;
 		env: NodeJS.ProcessEnv;
 		timeoutMs: number;
+		signal?: AbortSignal;
 		viaHost?: boolean;
 		extraDirs?: string[];
 	},
@@ -120,6 +121,10 @@ function runProcess(
 		let settled = false;
 		let timedOut = false;
 
+		if (options.signal?.aborted) {
+			resolve({ code: null, signal: null, stdout, stderr, timedOut });
+			return;
+		}
 		const host = options.viaHost
 			? buildHostSpawn(command, args, options.cwd, options.extraDirs)
 			: null;
@@ -166,6 +171,8 @@ function runProcess(
 			stderr = append(stderr, chunk);
 		});
 
+		const abort = (): void => killProcessTree(child.pid, child);
+		options.signal?.addEventListener("abort", abort, { once: true });
 		const timer = timers.setTimeout(() => {
 			timedOut = true;
 			killProcessTree(child.pid, child);
@@ -175,6 +182,7 @@ function runProcess(
 			if (settled) return;
 			settled = true;
 			timers.clearTimeout(timer);
+			options.signal?.removeEventListener("abort", abort);
 			resolve(result);
 		};
 
@@ -582,6 +590,7 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 			cwd: workDir,
 			env,
 			timeoutMs,
+			signal: options.signal,
 			viaHost: engineResolved.viaHost,
 			extraDirs: options.extraPathDirs,
 		});
@@ -594,7 +603,7 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 		// diagram. Not after a timeout (that would double the wait) or a
 		// spawn failure (nothing to do with packages).
 		const failed = engineRun.code !== 0;
-		if (failed && !engineRun.timedOut && !engineRun.spawnError && wrapped.skipped.length > 0) {
+		if (failed && !options.signal?.aborted && !engineRun.timedOut && !engineRun.spawnError && wrapped.skipped.length > 0) {
 			// Do not feed partial auxiliary files or a stale output to the retry.
 			try {
 				await Promise.all(["aux", "log", "out", spec.artifactExt].map((ext) =>
@@ -673,6 +682,7 @@ async function compileTikzUnsafe(options: CompileOptions, started: number): Prom
 		cwd: workDir,
 		env,
 		timeoutMs,
+		signal: options.signal,
 		viaHost: dvisvgmResolved.viaHost,
 		extraDirs: options.extraPathDirs,
 	});

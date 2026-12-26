@@ -23,6 +23,7 @@ export default class TikzPlugin extends Plugin {
 	/** Desktop only. */
 	sharedSync: SharedSync | undefined;
 	private renderer: TikzRenderer | null = null;
+	private unloaded = false;
 	/**
 	 * For other plugins, as `app.plugins.plugins.tikz.api` (Folder to PDF
 	 * waits on it before printing). Public: only add to it, never change it.
@@ -33,6 +34,7 @@ export default class TikzPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
+		if (this.unloaded) return;
 
 		// `isDesktop`, not `isDesktopApp`: Obsidian sets it only in the desktop
 		// app, and mobile emulation (`dev:mobile on`) clears it again while
@@ -43,7 +45,12 @@ export default class TikzPlugin extends Plugin {
 			// A dynamic import keeps every Node `require` out of the bundle's
 			// top level (see `desktop.ts`).
 			const { createDesktopServices } = await import("./desktop");
+			if (this.unloaded) return;
 			this.desktop = await createDesktopServices(this.app, this.manifest, this.settings.maxCacheEntries);
+			if (this.unloaded) {
+				this.desktop.compiles.stop();
+				return;
+			}
 			void this.desktop.sweepScratchDirs().catch(() => undefined);
 		}
 
@@ -82,6 +89,7 @@ export default class TikzPlugin extends Plugin {
 		// Catch up once per session: notes edited elsewhere (or while sharing
 		// was handled by another desktop) leave the folder out of date.
 		this.app.workspace.onLayoutReady(() => {
+			if (this.unloaded || !this.desktop) return;
 			const timer = window.setTimeout(() => {
 				if (this.settings.shareWithMobile) void this.runSharedSync(false);
 			}, STARTUP_SYNC_DELAY_MS);
@@ -90,6 +98,9 @@ export default class TikzPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.unloaded = true;
+		this.desktop?.compiles.stop();
+		this.renderer = null;
 		this.sharedSync?.stop();
 		this.removeSyntaxHighlighting();
 	}
@@ -112,6 +123,7 @@ export default class TikzPlugin extends Plugin {
 	async onExternalSettingsChange(): Promise<void> {
 		const before = this.settings;
 		await this.loadSettings();
+		if (this.unloaded) return;
 		if (this.desktop) this.desktop.cache.maxEntries = this.settings.maxCacheEntries;
 		if (before.shareWithMobile && !this.settings.shareWithMobile) this.sharedSync?.stop();
 		if (!this.desktop || before.sharedFolder !== this.settings.sharedFolder) {

@@ -63,6 +63,16 @@ describe.skipIf(!posix)("compileTikz process handling", () => {
 		}
 	});
 
+	it("stops a running engine on unload without starting a retry", async () => {
+		const controller = new AbortController();
+		const engine = script("abort-engine", "sleep 30");
+		const started = Date.now();
+		const result = compileTikz({ ...base, enginePath: engine, dvisvgmPath: okDvisvgm, signal: controller.signal });
+		setTimeout(() => controller.abort(), 100);
+		expect((await result).ok).toBe(false);
+		expect(Date.now() - started).toBeLessThan(4000);
+	});
+
 	it("kills a hung engine and reports a timeout", async () => {
 		const engine = script("hung-engine", "sleep 30");
 		const started = Date.now();
