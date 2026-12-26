@@ -110,7 +110,7 @@ Phones and tablets cannot run TeX, so on mobile the plugin only **displays** dia
 - **Obsidian Sync**: keep **Images** in selective sync (the default; `.svg` counts as an image). Turn on **Installed community plugin list** to sync the plugin itself and its settings, so the phone uses the same shared folder.
 - **git, Syncthing, iCloud** and similar: work as-is, since the folder is an ordinary vault folder.
 - **Why a visible folder?** Obsidian Sync never copies folders whose name starts with a dot, and inside a plugin's folder it only copies `manifest.json`, `main.js`, `styles.css` and `data.json`. A hidden cache, including the plugin's own `cache/`, would never reach your phone. You can still add the shared folder to **Settings → Files and links → Excluded files** to keep it out of search and the graph.
-- **Turning sharing off** asks whether to delete the shared diagrams (they disappear from synced devices too) or keep them. **Delete shared diagrams** stays in settings while any remain.
+- **Turning sharing off** asks whether to delete the shared diagrams (they disappear from synced devices too) or keep them. **Delete shared diagrams** stays in desktop settings while any remain and asks for confirmation.
 - Shared files are treated as untrusted: they go through the same SVG sanitizer as fresh renders before they are displayed.
 
 ### Cache & Scratch Files
@@ -145,17 +145,17 @@ A diagram shared from desktop, shown on a phone: in the note, in the viewer, and
 | **Share diagrams with mobile** | Desktop: keep an SVG of every diagram in the shared folder so a phone can show it. Adds visible files to the vault. | `false` |
 | **Shared folder** | Vault folder for shared diagrams; must be visible and outside the config folder. Use the same one on every device. | `TikZ cache` |
 | **TeX engine** | `dvilualatex` (recommended), `latex`, `xelatex`, or `pdflatex`. | `dvilualatex` |
-| **Binary paths** | Custom path overrides for TeX engine and `dvisvgm`, with an **Auto-detect** button. | Auto (`PATH`) |
+| **Binary paths** | Custom path overrides for TeX engine and `dvisvgm`, with **Detect TeX engine** and **Detect dvisvgm** buttons. | Auto (`PATH`) |
 | **Extra PATH** | Extra directories to append to `PATH` at runtime. | Empty |
 | **Default preamble** | Common packages injected when no `\documentclass` is provided. | TikZ, common libraries, AMS math |
 | **Heavy packages** | When pgfplots, tikz-cd, circuitikz, chemfig and tikz-3dplot load: only for diagrams that use them, or always. | When a diagram uses them |
 | **Allow shell escape** | Enables `-shell-escape` (danger: executes arbitrary system commands). | `false` |
 | **Compile timeout** | Maximum seconds per compilation stage (1–3600) before killing the process tree. Time spent queued does not count. | `20` |
 | **Parallel compiles** | How many diagrams compile at once; the rest queue. `0` = automatic (half the CPU cores, 1–4). | `0` |
-| **Maximum cache** | Maximum cached SVGs (0 = unlimited). A saved `500` (the default before 1.3) moves to the new default once. | `2000` |
+| **Maximum cached diagrams** | Maximum cached SVGs (0 = unlimited). A saved `500` (the default before 1.3) moves to the new default once. | `2000` |
 
 > [!NOTE]
-> On macOS, GUI apps launched from Finder or the Dock do not inherit your shell's `PATH`. If binaries show as "not found", click **Detect automatically** or set the path manually (e.g. `/Library/TeX/texbin`).
+> On macOS, GUI apps launched from Finder or the Dock do not inherit your shell's `PATH`. If binaries show as "not found", click **Detect TeX engine** or **Detect dvisvgm** or set the path manually (e.g. `/Library/TeX/texbin`).
 
 ## Dark mode
 
@@ -190,8 +190,8 @@ const { errors } = (await tikz?.whenSettled(root)) ?? { errors: 0 };
 
 ## Privacy and security
 
-- **Running programs:** the plugin starts only your TeX engine and `dvisvgm`, with an argument list and never through a shell. Under Flatpak it runs them on the host with `flatpak-spawn --host`.
-- **Files outside the vault:** compile scratch files go to the system temp folder (`~/.cache/obsidian-tikz/` under Flatpak) and are deleted after each compile. The render cache stays in the plugin folder.
+- **Running programs:** the plugin starts only your TeX engine and `dvisvgm`, with an argument list. Automatic detection can query your login shell. Under Flatpak it runs them on the host with `flatpak-spawn --host`.
+- **Files outside the vault:** compile scratch files go to the system temp folder (`~/.cache/obsidian-tikz/` under Flatpak) and are deleted after successful compiles. Failed builds stay available for inspection until a later startup clears stale folders. The render cache stays in the plugin folder.
 - **Network:** none. If MiKTeX is set to install missing packages, MiKTeX itself may download them.
 - **Clipboard:** written only by the **Copy log** button on a failed diagram.
 
@@ -202,6 +202,13 @@ const { errors } = (await tikz?.whenSettled(root)) ?? { errors: 0 };
 - **File reads are not sandboxed**: Like any TeX run, a diagram can `\input` or `\includegraphics` any file your user account can read, and render it into the note and the plugin cache. TeX Live dropped `openin_any` read restrictions in 2026 as ineffective, so only open vaults you trust. Shell escape stays off either way.
 - **SVG sanitization (allowlist, fail-closed)**: The SVG is parsed and only the elements dvisvgm/PGF emit are kept; event handlers, external `href`/`url()` references, `<style>`, `<a>` and animation elements are removed. An SVG that cannot be parsed is rejected rather than displayed, and the result is inserted via `DOMParser`, never `innerHTML`.
 
+## Limitations
+
+- Compilation needs a desktop TeX installation. On mobile you can read diagrams once the shared folder has synced.
+- Use one page per code block. Combine pictures into one drawing or split them into separate blocks.
+- Wait for diagrams to finish before exporting to PDF. Obsidian Publish does not run this plugin.
+- Adaptive colours assume a dark grey background. Try **Light canvas** if your theme or a diagram needs exact colours.
+
 ## Development
 
 ```bash
@@ -210,11 +217,17 @@ npm run build   # typecheck + production bundle
 npm run lint    # eslint
 npm run lint:review  # what Obsidian's community plugin scanner checks
 npm test        # vitest unit tests
+npm run check:mobile  # check the bundle with Node disabled
+npm run test:e2e      # desktop and mobile layout tests in Obsidian
 npm run m1      # integration tests against your real TeX install
 npm run clean   # clean generated bundle files
 ```
 
 See [AGENTS.md](AGENTS.md) for architectural constraints and contribution rules.
+
+### Releasing
+
+Run the checks above, then use `npm version patch` (or `minor` or `major`). The version script updates `manifest.json` and `versions.json`. Push the release commit and its matching tag without a `v` prefix. The release workflow verifies the versions and publishes `main.js`, `manifest.json` and `styles.css`.
 
 ## License
 
