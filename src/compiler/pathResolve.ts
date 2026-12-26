@@ -72,71 +72,45 @@ export function isExecutableOnHost(file: string): boolean {
 }
 
 function probeExecutableOnHost(file: string): boolean {
+	if (!file.includes("/")) return findOnHost(file) !== null;
 	const { childProcess } = nodeApi();
 	try {
-		if (file.includes("/") || file.includes("\\")) {
-			childProcess.execFileSync("/usr/bin/flatpak-spawn", ["--host", "test", "-x", file], {
-				stdio: "ignore",
-				timeout: 3000,
-				windowsHide: true,
-			});
-			return true;
-		}
-		// Bare command: probe host PATH via POSIX `command -v`
-		const stdout = childProcess.execFileSync(
-			"/usr/bin/flatpak-spawn",
-			["--host", "sh", "-c", 'command -v "$1"', "_", file],
-			{
-				encoding: "utf8",
-				timeout: 3000,
-				windowsHide: true,
-			},
-		);
-		return stdout.trim().length > 0;
+		childProcess.execFileSync("/usr/bin/flatpak-spawn", [
+			"--host", "sh", "-c", 'test -f "$1" && test -x "$1"', "_", file,
+		], { stdio: "ignore", timeout: 3000, windowsHide: true });
+		return true;
 	} catch {
 		return false;
 	}
 }
 
-/**
- * Probe host system via flatpak-spawn for a command name.
- * Checks host PATH first, then known Linux TeX directories.
- */
-export function findOnHost(name: string): string | null {
-	if (!canFlatpakSpawnHost()) return null;
-	return findOnHostMemo.get(name, () => probeFindOnHost(name));
+// Keep discovery and execution in lockstep. Pass directories separately as
+// argv so spaces and shell metacharacters stay literal. Never add an empty
+// PATH component (the current directory) when no extras are configured.
+const HOST_PATH = 'PATH="${1:+$1:}${PATH:+$PATH:}$2"; export PATH; shift 2; ';
+
+function hostPaths(extraDirs: string[]): string[] {
+	const extra = extraDirs.map((dir) => dir.trim()).filter(Boolean);
+	return [[...new Set(extra)].join(":"), knownBinDirs("linux").join(":")];
 }
 
-function probeFindOnHost(name: string): string | null {
-	const { childProcess, path } = nodeApi();
-	try {
-		const stdout = childProcess.execFileSync(
-			"/usr/bin/flatpak-spawn",
-			["--host", "sh", "-c", 'command -v "$1"', "_", name],
-			{
-				encoding: "utf8",
-				timeout: 3000,
-				windowsHide: true,
-			},
-		);
-		const found = stdout.trim().split("\n")[0]?.trim();
-		if (found && isExecutableOnHost(found)) {
-			return found;
+/** Resolve in one host round trip, including the executable-file check. */
+export function findOnHost(name: string, extraDirs: string[] = []): string | null {
+	if (!canFlatpakSpawnHost() || !SAFE_COMMAND_NAME.test(name)) return null;
+	const paths = hostPaths(extraDirs);
+	return findOnHostMemo.get(JSON.stringify([name, ...paths]), () => {
+		const { childProcess } = nodeApi();
+		try {
+			const stdout = childProcess.execFileSync("/usr/bin/flatpak-spawn", [
+				"--host", "sh", "-c",
+				HOST_PATH + 'file=$(command -v "$1") && test -f "$file" && test -x "$file" && printf "%s" "$file"',
+				"_", ...paths, name,
+			], { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: 3000, windowsHide: true });
+			return stdout.startsWith("/") ? stdout : null;
+		} catch {
+			return null;
 		}
-	} catch {
-		// Not on default host PATH
-	}
-
-	for (const dir of knownBinDirs("linux")) {
-		for (const cand of candidateNames(name, "linux")) {
-			const full = path.posix.join(dir, cand);
-			if (isExecutableOnHost(full)) {
-				return full;
-			}
-		}
-	}
-
-	return null;
+	});
 }
 
 /** Directories that TeX distributions commonly install into, per platform. */
@@ -290,7 +264,7 @@ export function resolveBinary(options: ResolveBinaryOptions): ResolvedBinary {
 
 	if (canFlatpakSpawnHost() && options.allowHost !== false) {
 		searched.push("(host PATH and TeX directories)");
-		const hostFound = findOnHost(options.name);
+		const hostFound = findOnHost(options.name, options.extraDirs);
 		if (hostFound) {
 			return { path: hostFound, viaHost: true };
 		}
@@ -320,7 +294,18 @@ export function buildSpawnEnv(
 }
 
 /** Guards the login-shell probe: only ever interpolate a plain command name. */
-const SAFE_COMMAND_NAME = /^[A-Za-z0-9._-]+$/;
+const SAFE_COMMAND_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+export function detectionCommand(name: string, platform: NodeJS.Platform, loginShell?: string): {
+	shell: string;
+	args: string[];
+} {
+	if (!SAFE_COMMAND_NAME.test(name)) throw new Error("Expected a plain command name.");
+	if (platform === "win32") return { shell: "where.exe", args: [name] };
+	const shell = loginShell || (platform === "darwin" ? "/bin/zsh" : "/bin/sh");
+	const flag = nodeApi().path.posix.basename(shell) === "fish" ? "-s" : "-v";
+	return { shell, args: ["-lic", `command ${flag} -- ${name}`] };
+}
 
 /**
  * Layer 3 of plan §6.4: ask the user's interactive login shell where a binary
@@ -368,11 +353,7 @@ export function detectBinaryViaLoginShell(name: string, timeoutMs = 10_000): Pro
 		});
 	}
 
-	const shell = process.env.SHELL ?? (process.platform === "win32" ? "cmd.exe" : "/bin/zsh");
-	const args =
-		process.platform === "win32"
-			? ["/c", `where ${name}`]
-			: ["-lic", `command -v -- ${name}`];
+	const { shell, args } = detectionCommand(name, process.platform, process.env.SHELL);
 
 	return new Promise((resolve) => {
 		childProcess.execFile(shell, args, { timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
@@ -387,7 +368,7 @@ export function detectBinaryViaLoginShell(name: string, timeoutMs = 10_000): Pro
 				.map((line) => line.trim())
 				.filter((line) => line.length > 0);
 
-			for (const line of lines.reverse()) {
+			for (const line of process.platform === "win32" ? lines : lines.reverse()) {
 				if (line.startsWith("/") || /^[A-Za-z]:[\\/]/.test(line)) {
 					if (isExecutable(line)) return resolve(line);
 				}
@@ -424,10 +405,6 @@ export function buildHostSpawn(
 	cwd: string,
 	extraDirs: string[] = [],
 ): { command: string; args: string[] } {
-	const dirs = [
-		...extraDirs.map((dir) => dir.trim()).filter((dir) => dir.length > 0),
-		...knownBinDirs("linux"),
-	];
 	return {
 		command: "/usr/bin/flatpak-spawn",
 		args: [
@@ -437,9 +414,9 @@ export function buildHostSpawn(
 			"--",
 			"sh",
 			"-c",
-			'PATH="$1:$PATH"; shift; exec "$@"',
+			HOST_PATH + 'exec "$@"',
 			"_",
-			[...new Set(dirs)].join(":"),
+			...hostPaths(extraDirs),
 			command,
 			...args,
 		],
