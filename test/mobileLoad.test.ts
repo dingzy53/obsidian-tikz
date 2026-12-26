@@ -28,9 +28,10 @@ import { bundleOptions } from "../esbuild.shared.mjs";
 const ROOT = path.resolve(__dirname, "..");
 
 /** The shipped bundle options (`esbuild.shared.mjs`), built in memory. */
-async function buildBundle(): Promise<string> {
+async function buildBundle(minify = true): Promise<string> {
 	const result = await esbuild.build({
 		...bundleOptions,
+		minify,
 		entryPoints: [path.join(ROOT, "src/main.ts")],
 		write: false,
 		logLevel: "silent",
@@ -498,7 +499,8 @@ const NODE_MODULES = [
 
 describe("Node.js loading (AGENTS.md rule 1)", () => {
 	it("loads Node only in loadNodeApi, after its Platform.isDesktop guard, and never with import()", async () => {
-		const code = await buildBundle();
+		// Keep function names for this structural check. The runtime tests use the minified bundle.
+		const code = await buildBundle(false);
 		// A native dynamic import of a Node module fails in Obsidian's renderer;
 		// it must go through the plugin's `require`.
 		expect(code).not.toMatch(/\bimport\(\s*["']node:/);
