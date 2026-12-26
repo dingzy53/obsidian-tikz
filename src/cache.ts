@@ -116,9 +116,17 @@ export class DiagramCache {
 	}
 
 	async set(key: string, svg: string): Promise<void> {
-		const { fsp } = nodeApi();
+		const { crypto, fsp } = nodeApi();
 		await this.ensureDir();
-		await fsp.writeFile(this.svgPath(key), svg, "utf8");
+		const file = this.svgPath(key);
+		const temp = `${file}.${crypto.randomUUID()}.tmp`;
+		try {
+			await fsp.writeFile(temp, svg, { encoding: "utf8", flag: "wx" });
+			await fsp.rename(temp, file);
+		} catch (error) {
+			await fsp.rm(temp, { force: true }).catch(() => undefined);
+			throw error;
+		}
 		await this.sweep();
 	}
 

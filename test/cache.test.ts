@@ -58,6 +58,16 @@ describe("DiagramCache", () => {
 		expect(await cache.get("abc")).toBe("<svg/>");
 	});
 
+	it("publishes complete concurrent writes and removes temporary files on failure", async () => {
+		const cache = new DiagramCache(dir);
+		const drawings = ["a".repeat(100000), "b".repeat(500000)];
+		await Promise.all(drawings.map((svg) => cache.set("same", svg)));
+		expect(drawings).toContain(await cache.get("same"));
+		await fsp.mkdir(path.join(dir, "blocked.svg"));
+		await expect(cache.set("blocked", "<svg/>")).rejects.toThrow();
+		expect((await fsp.readdir(dir)).sort()).toEqual(["blocked.svg", "same.svg"]);
+	});
+
 	it("misses on an unknown key", async () => {
 		const cache = new DiagramCache(dir);
 		expect(await cache.get("nope")).toBeNull();
