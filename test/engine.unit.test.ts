@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -63,6 +63,16 @@ describe.skipIf(!posix)("compileTikz process handling", () => {
 		}
 	});
 
+	it("stops a running engine on unload without starting a retry", async () => {
+		const controller = new AbortController();
+		const engine = script("abort-engine", "sleep 30");
+		const started = Date.now();
+		const result = compileTikz({ ...base, enginePath: engine, dvisvgmPath: okDvisvgm, signal: controller.signal });
+		setTimeout(() => controller.abort(), 100);
+		expect((await result).ok).toBe(false);
+		expect(Date.now() - started).toBeLessThan(4000);
+	});
+
 	it("kills a hung engine and reports a timeout", async () => {
 		const engine = script("hung-engine", "sleep 30");
 		const started = Date.now();
@@ -72,8 +82,31 @@ describe.skipIf(!posix)("compileTikz process handling", () => {
 	});
 
 	it("reports a missing binary instead of throwing", async () => {
-		const result = await compileTikz({ ...base, enginePath: path.join(dir, "nope"), dvisvgmPath: okDvisvgm });
-		expect(result).toMatchObject({ ok: false, kind: "binary-not-found" });
+		const workDir = path.join(dir, "missing-engine");
+		const result = await compileTikz({ ...base, workDir, enginePath: path.join(dir, "nope"), dvisvgmPath: okDvisvgm });
+		expect(result).toMatchObject({ ok: false, kind: "binary-not-found", workDir: "" });
+		expect(existsSync(workDir)).toBe(false);
+	});
+
+	it("keeps successful output with a wrapped colour expression in the log", async () => {
+		const engine = script("colour", "echo '!50!white' > diagram.log\necho ok > diagram.dvi");
+		const result = await compileTikz({ ...base, enginePath: engine, dvisvgmPath: okDvisvgm });
+		expect(result.ok).toBe(true);
+	});
+
+	it("uses stdout if the log was not flushed", async () => {
+		const engine = script("empty-log", "touch diagram.log\necho diagnostic\nexit 1");
+		const result = await compileTikz({ ...base, enginePath: engine, dvisvgmPath: okDvisvgm });
+		expect(result).toMatchObject({ ok: false, log: "diagnostic" });
+	});
+
+	it("retries without a partial auxiliary file", async () => {
+		const engine = script("retry", `
+if ! grep -q "chemfig" diagram.tex; then touch diagram.aux; exit 1; fi
+test ! -f diagram.aux || exit 2
+echo ok > diagram.dvi`);
+		const result = await compileTikz({ ...base, enginePath: engine, dvisvgmPath: okDvisvgm });
+		expect(result.ok).toBe(true);
 	});
 
 	it("turns an unexpected exception into a failure result", async () => {

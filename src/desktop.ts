@@ -22,6 +22,7 @@
  * Enforced by `eslint.config.mjs` and `test/mobileLoad.test.ts`.
  */
 
+import { CompileQueue } from "./compileQueue";
 import { FileSystemAdapter, Notice, Platform } from "obsidian";
 import type { App, PluginManifest } from "obsidian";
 import { computeCacheKey, DiagramCache, type CacheKeyInput } from "./cache";
@@ -37,6 +38,7 @@ import {
 import { nodeApi, provideNodeApi, type NodeApi } from "./nodeApi";
 
 export interface DesktopServices {
+	compiles: CompileQueue;
 	/** Absolute path of this plugin's own folder. */
 	pluginDir: string;
 	/** The local, unsynced render cache under the plugin folder. */
@@ -58,7 +60,6 @@ function loadNodeApi(): NodeApi {
 	if (!Platform.isDesktop) {
 		throw new Error("Node.js APIs are only available in the desktop app.");
 	}
-	/* eslint-disable @typescript-eslint/no-require-imports -- a require() guarded by Platform.isDesktop is how Obsidian's review lint wants Node loaded; import() fails in the renderer */
 	const api: NodeApi = {
 		childProcess: require("node:child_process") as NodeApi["childProcess"],
 		crypto: require("node:crypto") as NodeApi["crypto"],
@@ -68,7 +69,6 @@ function loadNodeApi(): NodeApi {
 		path: require("node:path") as NodeApi["path"],
 		timers: require("node:timers") as NodeApi["timers"],
 	};
-	/* eslint-enable @typescript-eslint/no-require-imports -- end of the guarded require() block */
 	return api;
 }
 
@@ -87,15 +87,16 @@ function resolvePluginDir(app: App, manifest: PluginManifest): string {
 	return relative;
 }
 
-function revealPath(target: string): void {
+async function revealPath(target: string): Promise<void> {
 	if (!Platform.isDesktop) return;
 	try {
 		// `electron` only exists in the desktop host, so require it lazily and
 		// defensively: a top-level import would turn any resolution failure
 		// into a plugin that refuses to load at all.
-		// eslint-disable-next-line @typescript-eslint/no-require-imports -- `electron` resolves only inside Obsidian's desktop host, so it cannot be a static import
 		const electron = require("electron") as { shell?: { openPath(path: string): Promise<string> } };
-		void electron.shell?.openPath(target);
+		if (!electron.shell) throw new Error("File manager unavailable.");
+		const message = await electron.shell.openPath(target);
+		if (message) new Notice(`Could not open ${target}. ${message}`);
 	} catch (error) {
 		console.error("[tikz] Could not open the path.", error);
 		new Notice(`Path: ${target}`);
@@ -121,6 +122,7 @@ export async function createDesktopServices(
 		pluginDir,
 		cache,
 		localKey: computeCacheKey,
+		compiles: new CompileQueue(),
 		compile: compileTikz,
 		cpuCount: () => os.cpus().length,
 		// Scratch directories from an interrupted session are not in use any
@@ -130,6 +132,6 @@ export async function createDesktopServices(
 		describeResolution,
 		detectBinaryViaLoginShell,
 		isFlatpak,
-		revealPath,
+		revealPath: (target) => void revealPath(target),
 	};
 }

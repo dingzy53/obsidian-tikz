@@ -389,6 +389,29 @@ describe("optimizeSVG", () => {
 		expect(out).toContain("<path");
 	});
 
+	it("restricts namespaces and presentation styles to diagram content", () => {
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink">' +
+			'<image x:href="https://example.org/picture" width="4" height="4"/>' +
+			'<rect width="4" height="4" style="position:fixed;fill:red"/>' +
+			'<path d="M0 0h1" style="fill:blue;stroke:#ccc"/></svg>';
+		const out = optimizeSVG(svg, "p-");
+		expect(out).not.toMatch(/xmlns:x=|x:href|example\.org|fixed/);
+		expect(out).toContain("stroke:");
+	});
+
+	it.each(["image-set", "cross-fade", "var", "\\75rl"])("drops unsupported CSS %s", (fn) => {
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg">' +
+			'<path d="M0 0h1" fill="' + fn + '(external)" style="stroke:' + fn + '(external)"/></svg>';
+		expect(optimizeSVG(svg, "p-")).not.toContain("external");
+	});
+
+	it("keeps local paint references after XML entity decoding", () => {
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg">' +
+			'<linearGradient id="a"><stop stop-color="#0f0"/></linearGradient>' +
+			'<rect width="5" height="5" fill="url(&#35;a)"/></svg>';
+		expect(optimizeSVG(svg, "p-")).toContain("url(#p-a)");
+	});
+
 	it("keeps local references and inline raster images", () => {
 		const data = "data:image/png;base64,iVBORw0KGgo=";
 		const svg =

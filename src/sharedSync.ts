@@ -16,7 +16,6 @@ import { App, Modal, Notice, Setting } from "obsidian";
 import { normalizePreamble } from "./compiler/wrapSource";
 import type { DesktopServices } from "./desktop";
 import { resolveConcurrency } from "./limiter";
-import { startCompile } from "./render";
 import type { SharedCompileError, TikzSettings } from "./settingsModel";
 import { extractTikzSources, mayContainTikz } from "./shared/scan";
 import { planSync } from "./shared/plan";
@@ -47,6 +46,7 @@ export interface RenderAllReport {
 	rendered: number;
 	failed: number;
 	cancelled: boolean;
+	unread: number;
 }
 
 export function describeSyncReport(report: SyncReport): string {
@@ -62,7 +62,7 @@ export class SharedSync {
 	private running: Promise<SyncReport> | null = null;
 	private renderAllRun: Promise<RenderAllReport> | null = null;
 	/** Set by {@link stop} (sharing turned off, plugin unloading). */
-	private stopped = false;
+	private generation = 0;
 	lastReport: SyncReport | null = null;
 
 	constructor(
@@ -79,21 +79,29 @@ export class SharedSync {
 
 	/** Cancels a running "render all" between compiles. */
 	stop(): void {
-		this.stopped = true;
+		this.generation++;
+		this.running = null;
+		this.renderAllRun = null;
 	}
 
-	private isActive(): boolean {
-		return !this.stopped && this.getSettings().shareWithMobile;
+	/** Starting another operation cannot revive a stopped one. */
+	private activityCheck(): () => boolean {
+		const generation = this.generation;
+		const folder = this.store.folderPath;
+		return () => generation === this.generation && this.getSettings().shareWithMobile &&
+			this.store.folderPath === folder;
 	}
 
 	/**
 	 * Every distinct `tikz` block in the vault, by shared key. Only notes that
 	 * can contain a block are read, and through the vault's read cache.
 	 */
-	async scanVault(): Promise<VaultScan> {
+	async scanVault(active: () => boolean = () => true): Promise<VaultScan> {
 		const blocks = new Map<string, string>();
+		const seen = new Set<string>();
 		let unread = 0;
 		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (!active()) break;
 			let text: string;
 			try {
 				text = await this.app.vault.cachedRead(file);
@@ -103,7 +111,9 @@ export class SharedSync {
 			}
 			if (!mayContainTikz(text)) continue;
 			for (const tidied of extractTikzSources(text)) {
-				if (tidied.length === 0) continue;
+				if (!active()) break;
+				if (tidied.length === 0 || seen.has(tidied)) continue;
+				seen.add(tidied);
 				blocks.set(await computeSharedKey(tidied), tidied);
 			}
 		}
@@ -113,15 +123,14 @@ export class SharedSync {
 	/** One sync at a time: a second request while one runs gets its result. */
 	syncNow(): Promise<SyncReport> {
 		if (this.running) return this.running;
-		this.stopped = false;
-		this.running = this.doSync().finally(() => {
-			this.running = null;
+		const run = this.doSync(this.activityCheck()).finally(() => {
+			if (this.running === run) this.running = null;
 		});
-		return this.running;
+		return this.running = run;
 	}
 
-	private async doSync(): Promise<SyncReport> {
-		const { blocks, unread } = await this.scanVault();
+	private async doSync(active: () => boolean): Promise<SyncReport> {
+		const { blocks, unread } = await this.scanVault(active);
 		const complete = unread === 0;
 		const plan = planSync(
 			blocks.keys(),
@@ -132,7 +141,7 @@ export class SharedSync {
 		let copied = 0;
 		let unrendered = 0;
 		for (const key of plan.missing) {
-			if (!this.isActive()) break;
+			if (!active()) break;
 			const tidied = blocks.get(key);
 			if (tidied === undefined) continue;
 			const svg = await this.desktop.cache.get(this.localKey(tidied));
@@ -140,19 +149,21 @@ export class SharedSync {
 				unrendered++;
 				continue;
 			}
-			if (await this.store.write(key, svg)) copied++;
+			if (active() && await this.store.write(key, svg, active)) copied++;
 		}
 
-		const presentKeys = new Set(this.store.list().map((file) => file.basename));
-		for (const key of presentKeys) this.onErrorsChanged?.clear(key);
-		if (complete) this.onErrorsChanged?.prune(new Set(blocks.keys()));
+		if (active()) {
+			for (const file of this.store.list()) this.onErrorsChanged?.clear(file.basename);
+			if (complete) this.onErrorsChanged?.prune(new Set(blocks.keys()));
+		}
 
 		// Pruning only runs while sharing is still on: turning it off mid-sync
 		// hands cleanup to the user's explicit choice in the dialog.
-		const removed = this.isActive() ? await this.store.deleteNames(plan.stale) : 0;
+		const removed = active() ? await this.store.deleteNames(plan.stale, active) : 0;
 
-		this.lastReport = { wanted: blocks.size, copied, removed, unrendered, unread };
-		return this.lastReport;
+		const report = { wanted: blocks.size, copied, removed, unrendered, unread };
+		if (active()) this.lastReport = report;
+		return report;
 	}
 
 	private localKey(tidied: string): string {
@@ -168,17 +179,16 @@ export class SharedSync {
 	/** Compiles every block that has no shared file yet, with a progress notice. */
 	renderAllMissing(): Promise<RenderAllReport> {
 		if (this.renderAllRun) return this.renderAllRun;
-		this.stopped = false;
-		this.renderAllRun = this.doRenderAll().finally(() => {
-			this.renderAllRun = null;
+		const run = this.doRenderAll(this.activityCheck()).finally(() => {
+			if (this.renderAllRun === run) this.renderAllRun = null;
 		});
-		return this.renderAllRun;
+		return this.renderAllRun = run;
 	}
 
-	private async doRenderAll(): Promise<RenderAllReport> {
+	private async doRenderAll(active: () => boolean): Promise<RenderAllReport> {
 		const notice = new Notice("Looking for diagrams to render…", 0);
 		try {
-			const { blocks } = await this.scanVault();
+			const { blocks, unread } = await this.scanVault(active);
 			const presentKeys = new Set(
 				this.store.list().map((file) => file.basename),
 			);
@@ -198,9 +208,11 @@ export class SharedSync {
 				const settings = this.getSettings();
 				const localKey = this.localKey(tidied);
 				const cachedSvg = await this.desktop.cache.get(localKey);
+				if (!active()) return;
 				let svg = cachedSvg;
 				if (!svg) {
-					const compiled = await startCompile(localKey, tidied, settings, this.desktop);
+					const compiled = await this.desktop.compiles.run(localKey, tidied, settings, this.desktop);
+					if (!active()) return;
 					if (compiled.ok) {
 						svg = compiled.svg;
 					} else {
@@ -210,22 +222,22 @@ export class SharedSync {
 						});
 					}
 				}
-				if (svg && this.isActive()) {
+				if (svg && active()) {
 					this.onErrorsChanged?.clear(key);
-					await this.store.write(key, svg);
-					rendered++;
+					await this.store.write(key, svg, active);
+					if (active()) rendered++;
 				} else if (!svg) {
 					failed++;
 				}
 			};
 
-			// As many workers as compiles may run at once (`startCompile`'s
+			// As many workers as compiles may run at once (the compiler's
 			// limiter would queue any more anyway). Each takes the next diagram
 			// only after checking for a cancel, so stopping takes effect within
 			// one compile per worker rather than after the whole queue.
 			const worker = async (): Promise<void> => {
 				while (next < todo.length && !crashed) {
-					if (!this.isActive()) {
+					if (!active()) {
 						cancelled = true;
 						return;
 					}
@@ -247,8 +259,8 @@ export class SharedSync {
 				Array.from({ length: Math.min(workers, Math.max(1, todo.length)) }, worker),
 			);
 			const crash = outcomes.find((outcome) => outcome.status === "rejected");
-			if (crash) throw crash.reason;
-			return { rendered, failed, cancelled };
+			if (crash && active()) throw crash.reason;
+			return { rendered, failed, cancelled: cancelled || !active(), unread };
 		} finally {
 			notice.hide();
 		}
@@ -272,7 +284,7 @@ export class SharedCleanupModal extends Modal {
 	}
 
 	onOpen(): void {
-		this.setTitle("Stop sharing diagrams with mobile");
+		this.setTitle("Delete shared diagrams?");
 		this.contentEl.createEl("p", {
 			text:
 				`The folder “${this.folder}” holds ${this.count} shared diagram(s). Deleting them also ` +

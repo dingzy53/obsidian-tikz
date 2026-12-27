@@ -59,6 +59,16 @@ describe("mergeSettings", () => {
 		expect(applySettingChange(DEFAULT_SETTINGS, "restrictFileAccess", true)).toBe(DEFAULT_SETTINGS);
 	});
 
+	it("keeps only known fields and validates the configured vault folder", () => {
+		expect(mergeSettings("invalid")).toEqual(DEFAULT_SETTINGS);
+		expect(mergeSettings(["invalid"])).toEqual(DEFAULT_SETTINGS);
+		expect(mergeSettings({ unknown: true, invertColorsInDarkMode: false })).toEqual({
+			...DEFAULT_SETTINGS, colorAdaptation: "off",
+		});
+		expect(mergeSettings({ sharedFolder: "Config/Private" }, "Config").sharedFolder)
+			.toBe(DEFAULT_SETTINGS.sharedFolder);
+	});
+
 	it("rejects an unknown engine", () => {
 		expect(mergeSettings({ engine: "rm -rf" }).engine).toBe(DEFAULT_ENGINE);
 	});

@@ -5,6 +5,7 @@ import {
 	BinaryNotFoundError,
 	buildHostSpawn,
 	createTtlMemo,
+	detectionCommand,
 	describeResolution,
 	isExecutable,
 	isFlatpak,
@@ -116,6 +117,16 @@ describe("resolveBinary", () => {
 	});
 });
 
+describe("detectionCommand", () => {
+	it("uses where directly on Windows even with a Git Bash login shell", () => {
+		expect(detectionCommand("latex", "win32", "bash.exe")).toEqual({ shell: "where.exe", args: ["latex"] });
+	});
+	it("chooses the appropriate lookup for fish and minimal Linux hosts", () => {
+		expect(detectionCommand("latex", "linux", "/usr/bin/fish").args).toContain("command -s -- latex");
+		expect(detectionCommand("latex", "linux").shell).toBe("/bin/sh");
+	});
+});
+
 describe("buildHostSpawn", () => {
 	it("runs through flatpak-spawn --host in the given directory", () => {
 		const { command, args } = buildHostSpawn("dvilualatex", ["-halt-on-error", "x.tex"], "/work");
@@ -133,8 +144,8 @@ describe("buildHostSpawn", () => {
 		const evil = "/tmp/$(touch pwned);x";
 		const { args } = buildHostSpawn("latex", ["a b", "; rm -rf /"], "/work", [evil]);
 		const scriptIndex = args.indexOf("-c") + 1;
-		expect(args[scriptIndex]).toBe('PATH="$1:$PATH"; shift; exec "$@"');
-		expect(args.some((arg) => arg.startsWith(`${evil}:`))).toBe(true);
+		expect(args[scriptIndex]).not.toContain(evil);
+		expect(args).toContain(evil);
 		expect(args.slice(-3)).toEqual(["latex", "a b", "; rm -rf /"]);
 	});
 
@@ -143,11 +154,12 @@ describe("buildHostSpawn", () => {
 		// Drop flatpak-spawn's own options and run the wrapper locally.
 		const wrapper = args.slice(args.indexOf("--") + 1);
 		const out = execFileSync(wrapper[0], wrapper.slice(1), {
+			stdio: ["ignore", "pipe", "pipe"],
 			encoding: "utf8",
-			env: { PATH: "/usr/bin:/bin" },
+			env: { PATH: "/host/tex:/usr/bin:/bin" },
 		}).trim();
-		expect(out.startsWith("/first-extra:")).toBe(true);
-		expect(out.endsWith(":/usr/bin:/bin")).toBe(true);
+		expect(out.startsWith("/first-extra:/host/tex:/usr/bin:/bin:/usr/bin:")).toBe(true);
+		expect(out).not.toContain("::");
 	});
 });
 

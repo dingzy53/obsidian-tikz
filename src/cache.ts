@@ -116,9 +116,17 @@ export class DiagramCache {
 	}
 
 	async set(key: string, svg: string): Promise<void> {
-		const { fsp } = nodeApi();
+		const { crypto, fsp } = nodeApi();
 		await this.ensureDir();
-		await fsp.writeFile(this.svgPath(key), svg, "utf8");
+		const file = this.svgPath(key);
+		const temp = `${file}.${crypto.randomUUID()}.tmp`;
+		try {
+			await fsp.writeFile(temp, svg, { encoding: "utf8", flag: "wx" });
+			await fsp.rename(temp, file);
+		} catch (error) {
+			await fsp.rm(temp, { force: true }).catch(() => undefined);
+			throw error;
+		}
 		await this.sweep();
 	}
 
@@ -210,9 +218,12 @@ export class DiagramCache {
 			return;
 		}
 
+		// Most writes are below the limit. Avoid a stat for every drawing on
+		// every cache fill, especially during a whole-vault render.
+		const candidates = names.filter((name) => name.endsWith(".svg"));
+		if (candidates.length <= this.maxEntries) return;
 		const svgs: { name: string; mtimeMs: number }[] = [];
-		for (const name of names) {
-			if (!name.endsWith(".svg")) continue;
+		for (const name of candidates) {
 			try {
 				const stat = await fsp.stat(path.join(this.dir, name));
 				svgs.push({ name, mtimeMs: stat.mtimeMs });

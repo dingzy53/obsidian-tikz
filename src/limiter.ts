@@ -8,7 +8,11 @@
 
 export class Limiter {
 	private active = 0;
-	private readonly waiting: (() => void)[] = [];
+	private readonly waiting: { start(): void; cancel(): void }[] = [];
+
+	clearQueued(): void {
+		for (const job of this.waiting.splice(0)) job.cancel();
+	}
 
 	constructor(private max: number) {
 		this.max = Math.max(1, Math.floor(max));
@@ -46,14 +50,14 @@ export class Limiter {
 					this.drain();
 				});
 			};
-			this.waiting.push(start);
+			this.waiting.push({ start, cancel: () => reject(new Error("Compiler stopped.")) });
 			this.drain();
 		});
 	}
 
 	private drain(): void {
 		while (this.active < this.max && this.waiting.length > 0) {
-			this.waiting.shift()?.();
+			this.waiting.shift()?.start();
 		}
 	}
 }

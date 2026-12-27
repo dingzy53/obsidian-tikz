@@ -362,7 +362,7 @@ export function prefixSvgIds(svg: string, prefix: string): string {
 	// One pass over the document instead of one per id: pgfplots output can
 	// define thousands of glyph ids, and a replace-per-id is quadratic.
 	const reference =
-		/(\bid\s*=\s*)(['"])([^'"]+)\2|(\bhref\s*=\s*)(['"])#([^'"]+)\5|url\(\s*(['"]?)#([^'")\s]+)\7\s*\)/g;
+		/(\bid\s*=\s*)(['"])([^'"]+)\2|(\bhref\s*=\s*)(['"])#([^'"]+)\5|url\(\s*(['"]?)#([^'")\s]+)\7\s*\)/gi;
 	return svg.replace(
 		reference,
 		(
@@ -407,12 +407,40 @@ const TEXT_PARENTS = new Set(["text", "tspan", "title", "desc"]);
 
 const DATA_IMAGE_HREF = /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
-/** True when an attribute value can fetch or run something outside the diagram. */
-function hasExternalReference(value: string): boolean {
-	return (
-		/url\(\s*["']?\s*(?!#)/i.test(value) ||
-		/javascript\s*:|vbscript\s*:|@import|expression\s*\(|-moz-binding|behavior\s*:/i.test(value)
-	);
+// Keep the paint and geometry that dvisvgm emits. Reject escapes, comments,
+// indirect values and unknown functions rather than interpreting arbitrary CSS.
+const LOCAL_PAINT = /url\(\s*(['"]?)#[\w.:-]+\1\s*\)/gi;
+const DRAWING_FUNCTION = /\b(?:rgba?|hsla?|translate|rotate|scale|matrix|skewX|skewY)\(\s*[-+.\dEe,%\s/]+\)/gi;
+const STYLE_PROPERTIES = new Set([
+	"color", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-dasharray",
+	"stroke-dashoffset", "stroke-linejoin", "stroke-linecap", "stroke-miterlimit", "stroke-opacity",
+	"stop-color", "stop-opacity", "flood-color", "flood-opacity", "opacity", "clip-path", "clip-rule",
+	"font-family", "font-size", "font-style", "font-weight", "text-anchor", "visibility",
+]);
+
+function safeDrawingValue(value: string): boolean {
+	if (/\\|\/\*|@|(?:java|vb)script\s*:|-moz-binding|behavior\s*:/i.test(value)) return false;
+	if (!value.includes("(")) return true;
+	return !value.replace(LOCAL_PAINT, "").replace(DRAWING_FUNCTION, "").includes("(");
+}
+
+function safeAttribute(element: string, name: string, value: string): boolean {
+	if (/^on/i.test(name)) return false;
+	if (name === "xmlns") return value === "http://www.w3.org/2000/svg";
+	if (name === "xmlns:xlink") return value === "http://www.w3.org/1999/xlink";
+	if (name === "href" || name === "xlink:href") {
+		return /^#[\w.:-]+$/.test(value) || (element === "image" && DATA_IMAGE_HREF.test(value));
+	}
+	// Drop other namespace bindings and their attributes together, including
+	// alternate names for XLink. Never honour a base URL from the diagram.
+	if (name.includes(":") && name !== "xml:space" && name !== "xml:lang") return false;
+	if (name.toLowerCase() === "style") {
+		if (!value.split(";").every((declaration) => {
+			const key = declaration.split(":", 1)[0].trim().toLowerCase();
+			return !declaration.trim() || STYLE_PROPERTIES.has(key);
+		})) return false;
+	}
+	return safeDrawingValue(value);
 }
 
 /**
@@ -440,17 +468,7 @@ const sanitizeTreePlugin: CustomPlugin = {
 					return;
 				}
 				for (const [name, value] of Object.entries(node.attributes)) {
-					const lower = name.toLowerCase();
-					let keep = true;
-					if (lower.startsWith("on") || lower === "xml:base") {
-						keep = false;
-					} else if (lower === "href" || lower === "xlink:href") {
-						const target = value.trim();
-						keep = target.startsWith("#") || (node.name === "image" && DATA_IMAGE_HREF.test(target));
-					} else if (hasExternalReference(value)) {
-						keep = false;
-					}
-					if (!keep) delete node.attributes[name];
+					if (!safeAttribute(node.name, name, value)) delete node.attributes[name];
 				}
 			},
 		},
@@ -601,9 +619,8 @@ export class SvgRejectedError extends Error {
  * output is re-serialised by SVGO, so it is well-formed and escaped.
  */
 export function optimizeSVG(svg: string, prefix: string): string {
-	const prefixed = prefixSvgIds(sanitizeSvg(svg), prefix);
 	try {
-		const result = optimize(prefixed, {
+		const result = optimize(sanitizeSvg(svg), {
 			plugins: [
 				flattenDeepGroupsPlugin,
 				sanitizeTreePlugin,
@@ -619,7 +636,8 @@ export function optimizeSVG(svg: string, prefix: string): string {
 			],
 		});
 		if (typeof result.data === "string" && result.data.trim().length > 0) {
-			return result.data;
+			// Prefix after XML decoding so ids and references have the same spelling.
+			return prefixSvgIds(result.data, prefix);
 		}
 		throw new Error("the sanitiser produced no output");
 	} catch (error) {

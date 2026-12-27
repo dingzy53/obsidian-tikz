@@ -77,6 +77,8 @@ export type CompileFailureKind =
 	| "internal";
 
 export interface CompileOptions {
+	/** Cancel active stages on plugin unload. */
+	signal?: AbortSignal;
 	/** Raw code-block content, untrusted. */
 	source: string;
 	/** Resolved default preamble from settings. */

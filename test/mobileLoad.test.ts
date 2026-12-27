@@ -28,9 +28,10 @@ import { bundleOptions } from "../esbuild.shared.mjs";
 const ROOT = path.resolve(__dirname, "..");
 
 /** The shipped bundle options (`esbuild.shared.mjs`), built in memory. */
-async function buildBundle(): Promise<string> {
+async function buildBundle(minify = true): Promise<string> {
 	const result = await esbuild.build({
 		...bundleOptions,
+		minify,
 		entryPoints: [path.join(ROOT, "src/main.ts")],
 		write: false,
 		logLevel: "silent",
@@ -53,6 +54,7 @@ const fakeDocument = {
 // --- A minimal DOM stand-in -------------------------------------------------
 
 class FakeElement {
+	readonly win = timers;
 	parent: FakeElement | null = null;
 	hidden = false;
 	children: FakeElement[] = [];
@@ -304,6 +306,7 @@ function loadBundle(
 		},
 		console,
 		crypto: globalThis.crypto,
+		AbortController,
 		TextEncoder,
 		TextDecoder,
 		window: { ...timers },
@@ -382,6 +385,33 @@ describe("mobile load path (no Node)", () => {
 		expect(plugin.desktop).toBeUndefined();
 		expect(nodeRequests(requested)).toEqual([]);
 
+		// Several changes in the same turn share a write. Changes arriving
+		// during an in-flight write must be saved afterwards.
+		const writable = plugin as unknown as {
+			settings: { maxCacheEntries: number };
+			saveData(snapshot: { maxCacheEntries: number }): Promise<void>;
+			saveSettings(): Promise<void>;
+		};
+		const writes: number[] = [];
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		writable.saveData = async (snapshot) => {
+			writes.push(snapshot.maxCacheEntries);
+			await gate;
+		};
+		writable.settings.maxCacheEntries = 8;
+		const firstSave = writable.saveSettings();
+		writable.settings.maxCacheEntries = 10;
+		const secondSave = writable.saveSettings();
+		await Promise.resolve();
+		writable.settings.maxCacheEntries = 12;
+		const thirdSave = writable.saveSettings();
+		await Promise.resolve();
+		expect(writes).toEqual([10]);
+		release();
+		await Promise.all([firstSave, secondSave, thirdSave]);
+		expect(writes).toEqual([10, 12]);
+
 		// The processor renders from the shared folder.
 		const processor = harness.processors.get("tikz");
 		expect(processor).toBeDefined();
@@ -395,7 +425,7 @@ describe("mobile load path (no Node)", () => {
 		// Synced files are untrusted: the real sanitiser ran (script gone, ids
 		// namespaced) even though nothing was compiled here.
 		expect(svg?.imported).not.toContain("script");
-		expect(svg?.imported).toMatch(/id="tikz-[0-9a-f]{8}-g0-1"/);
+		expect(svg?.imported).toMatch(/id="tikz-[0-9]+-g0-1"/);
 		expect(host.all().some((el) => el.classes.has("tikz-pending"))).toBe(false);
 
 		// A block with no shared file yet says so, without an error.
@@ -417,6 +447,11 @@ describe("mobile load path (no Node)", () => {
 		processor?.(brokenSource, visibleView.createDiv(), { addChild: (child: { load(): void }) => child.load() });
 		processor?.(brokenSource, hiddenView.createDiv(), { addChild: (child: { load(): void }) => child.load() });
 		expect(await plugin.api.whenSettled(page)).toEqual({ errors: 1 });
+		const second = visibleView.all().find((el) => el.imported !== null)?.imported;
+		expect(second).toContain("g0-1");
+		expect(second).not.toEqual(svg?.imported);
+		const id = second?.match(/id="([^"]+)"/)?.[1];
+		expect(second).toContain(`href="#${id}"`);
 
 		// The settings tab only shows rows that work here, and building it
 		// touches nothing desktop-only.
@@ -445,8 +480,8 @@ describe("mobile load path (no Node)", () => {
 			.find((group) => group.heading === "Mobile")
 			?.items?.filter(shown)
 			.map((item) => item.name);
-		// "Delete shared diagrams" shows because the folder holds a file.
-		expect(mobileRows).toEqual(["Diagrams on this device", "Shared folder", "Shared diagrams", "Delete shared diagrams"]);
+		// Synced diagrams can only be deleted on desktop, even with sharing off.
+		expect(mobileRows).toEqual(["Diagrams on this device", "Shared folder", "Shared diagrams"]);
 		expect(nodeRequests(requested)).toEqual([]);
 	}, 60_000);
 });
@@ -464,7 +499,8 @@ const NODE_MODULES = [
 
 describe("Node.js loading (AGENTS.md rule 1)", () => {
 	it("loads Node only in loadNodeApi, after its Platform.isDesktop guard, and never with import()", async () => {
-		const code = await buildBundle();
+		// Keep function names for this structural check. The runtime tests use the minified bundle.
+		const code = await buildBundle(false);
 		// A native dynamic import of a Node module fails in Obsidian's renderer;
 		// it must go through the plugin's `require`.
 		expect(code).not.toMatch(/\bimport\(\s*["']node:/);

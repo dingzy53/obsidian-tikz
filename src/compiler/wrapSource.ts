@@ -152,7 +152,10 @@ export type PackageLoading = "on-demand" | "all" | "none";
 
 /** True when `text` loads package `name` (possibly among others, with options). */
 function loadsPackage(text: string, name: string): boolean {
-	return new RegExp(`\\\\(?:usepackage|RequirePackage)\\s*(?:\\[[^\\]]*\\])?\\s*\\{[^}]*\\b${name.replace(/[-]/g, "\\-")}\\b[^}]*\\}`).test(text);
+	for (const match of text.matchAll(/\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g)) {
+		if (match[1].split(",").some((pkg) => pkg.trim() === name)) return true;
+	}
+	return false;
 }
 
 export type SourceTier = 1 | 2 | 3;
@@ -252,14 +255,16 @@ export function detectTier(tidiedSource: string): SourceTier {
  * `\%` is not a comment.
  */
 function maskComments(source: string): string {
-	return source.replace(/(^|[^\\])%.*$/gm, (match: string, lead: string) =>
-		lead + " ".repeat(match.length - lead.length),
+	// Consume TeX escapes in pairs. A percent after an even number of
+	// backslashes still begins a comment.
+	return source.replace(/\\[\\%]|%[^\r\n]*/g, (part) =>
+		part.startsWith("%") ? " ".repeat(part.length) : part,
 	);
 }
 
-const PACKAGE_LOADERS = /^\\(usepackage|RequirePackage)\b/;
+const PACKAGE_LOADERS = /^\\(PassOptionsToPackage|usepackage|RequirePackage)\b/;
 /** Lines that must be in the preamble; all but the package loaders need the default packages first. */
-const PREAMBLE_ONLY = /^\\(usepackage|RequirePackage|usetikzlibrary|usepgfplotslibrary)\b/;
+const PREAMBLE_ONLY = /^\\(PassOptionsToPackage|usepackage|RequirePackage|usetikzlibrary|usepgfplotslibrary)\b/;
 /** Hoisted out of a bare (tier 3) snippet only; a tier 2 head is preamble already. */
 const DECLARATIONS = /^\\DeclareMathOperator\b/;
 
@@ -360,13 +365,14 @@ export function wrapTikzSource(options: WrapOptions): WrappedSource {
 	// then wins) and before the block's libraries, which may need them.
 	const mode = options.packages ?? "none";
 	const code = maskComments(tidiedSource);
+	const preambleCode = maskComments(preamble);
 	const loaded: string[] = [];
 	const skipped: string[] = [];
 	const packageLines: string[] = [];
 	for (const pkg of ON_DEMAND_PACKAGES) {
 		// Already loaded by the preamble or the block itself (whose own
 		// options and settings, such as a different pgfplots compat, win).
-		if (mode === "none" || loadsPackage(preamble, pkg.name) || loadsPackage(code, pkg.name)) continue;
+		if (mode === "none" || loadsPackage(preambleCode, pkg.name) || loadsPackage(code, pkg.name)) continue;
 		if (mode === "all" || pkg.usedBy.test(code)) {
 			loaded.push(pkg.name);
 			packageLines.push(...pkg.lines);
@@ -379,7 +385,7 @@ export function wrapTikzSource(options: WrapOptions): WrappedSource {
 
 	if (tier === 2) {
 		// Only the part of the block *before* `\begin{document}` is preamble.
-		const match = BEGIN_DOCUMENT.exec(maskComments(tidiedSource));
+		const match = BEGIN_DOCUMENT.exec(code);
 		const index = match?.index ?? 0;
 		const head = tidiedSource.slice(0, index);
 		const document = tidiedSource.slice(index);

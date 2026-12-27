@@ -20,8 +20,8 @@ class FakeElement implements ThemeElement {
 
 	closest(selector: string): FakeElement | null {
 		const matches = (el: FakeElement): boolean =>
-			selector === "[data-tikz-theme]"
-				? el.getAttribute("data-tikz-theme") !== null
+			selector === '[data-tikz-theme="light"], [data-tikz-theme="dark"]'
+				? ["light", "dark"].includes(el.getAttribute("data-tikz-theme") ?? "")
 				: el.classes.includes("theme-light") || el.classes.includes("theme-dark");
 		if (matches(this)) return this;
 		return this.parentElement?.closest(selector) ?? null;
@@ -56,6 +56,12 @@ describe("scopedDarkTheme", () => {
 	it("ignores unknown data-tikz-theme values", () => {
 		const root = new FakeElement(darkBody, [], { "data-tikz-theme": "auto" });
 		expect(scopedDarkTheme(new FakeElement(root), darkBody)).toBeNull();
+	});
+
+	it("sees an outer print override through an unknown inner value", () => {
+		const root = new FakeElement(darkBody, [], { "data-tikz-theme": "light" });
+		const inner = new FakeElement(root, [], { "data-tikz-theme": "auto" });
+		expect(scopedDarkTheme(inner, darkBody)).toBe(false);
 	});
 
 	it("uses the nearest theme class below body", () => {

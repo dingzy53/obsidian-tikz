@@ -53,13 +53,14 @@ export class SharedDiagramStore {
 	 * so re-rendering a diagram does not make every sync service re-upload it.
 	 * Returns whether anything was written.
 	 */
-	async write(key: string, svg: string): Promise<boolean> {
+	async write(key: string, svg: string, active: () => boolean = () => true): Promise<boolean> {
 		await this.ensureFolder();
+		if (!active()) return false;
 		const path = this.filePath(key);
 		const existing = this.app.vault.getFileByPath(path);
 		if (existing) {
 			const current = await this.app.vault.cachedRead(existing).catch(() => null);
-			if (current === svg) return false;
+			if (!active() || current === svg) return false;
 			await this.app.vault.modify(existing, svg);
 			return true;
 		}
@@ -94,10 +95,11 @@ export class SharedDiagramStore {
 	}
 
 	/** Moves the named files to the trash, respecting the user's trash setting. */
-	async deleteNames(names: Iterable<string>): Promise<number> {
+	async deleteNames(names: Iterable<string>, active: () => boolean = () => true): Promise<number> {
 		const wanted = new Set(names);
 		let removed = 0;
 		for (const file of this.list()) {
+			if (!active()) break;
 			if (!wanted.has(file.name)) continue;
 			try {
 				await this.app.fileManager.trashFile(file);
@@ -113,8 +115,9 @@ export class SharedDiagramStore {
 	 * Deletes every shared diagram, then the folder if nothing else is left in
 	 * it. Files that are not ours keep the folder alive.
 	 */
-	async deleteAll(): Promise<number> {
-		const removed = await this.deleteNames(this.list().map((file) => file.name));
+	async deleteAll(active: () => boolean = () => true): Promise<number> {
+		const removed = await this.deleteNames(this.list().map((file) => file.name), active);
+		if (!active()) return removed;
 		const folder = this.app.vault.getFolderByPath(this.folderPath);
 		if (folder instanceof TFolder && folder.children.length === 0) {
 			await this.app.fileManager.trashFile(folder).catch(() => undefined);

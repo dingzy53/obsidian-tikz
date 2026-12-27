@@ -17,6 +17,7 @@ const context = await esbuild.context({
 	...bundleOptions,
 	logLevel: "info",
 	sourcemap: prod ? false : "inline",
+	minify: prod,
 	outfile: "main.js",
 });
 

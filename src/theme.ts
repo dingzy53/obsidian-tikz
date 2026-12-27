@@ -35,7 +35,7 @@ export function scopedDarkTheme(node: ThemeNode, body: ThemeElement | null): boo
 	const element = node.nodeType === ELEMENT_NODE ? (node as ThemeElement) : node.parentElement;
 	if (!element) return null;
 
-	const forced = element.closest(`[${THEME_ATTRIBUTE}]`)?.getAttribute(THEME_ATTRIBUTE);
+	const forced = element.closest(`[${THEME_ATTRIBUTE}="light"], [${THEME_ATTRIBUTE}="dark"]`)?.getAttribute(THEME_ATTRIBUTE);
 	if (forced === "light") return false;
 	if (forced === "dark") return true;
 
